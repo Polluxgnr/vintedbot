@@ -799,7 +799,7 @@ class HunterBot:
 
     async def show_settings(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         rs = await self._rs(update.effective_chat.id)
-        text, kb = v.settings_view(rs, await self.db.ai_spend_today())
+        text, kb = v.settings_view(rs, await self.db.ai_spend_today(), await self.db.muted(update.effective_chat.id))
         await self._reply(update, text, reply_markup=kb)
 
     async def on_setting(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -808,7 +808,9 @@ class HunterBot:
         _, key, op = q.data.split(":")
         rs = await self._rs(chat_id)
         if op == "t":
-            if key == "quiet_hours":
+            if key == "muted":
+                await self.db.set_muted(chat_id, {})
+            elif key == "quiet_hours":
                 rs.quiet_hours = [] if rs.quiet_hours else QUIET_HOURS
             elif key == "alert_mode":
                 rs.alert_mode = "normal" if rs.alert_mode == "pepites" else "pepites"
@@ -820,7 +822,7 @@ class HunterBot:
             setattr(rs, key, type(getattr(rs, key))(value))
         await self.db.save_runtime_settings(chat_id, rs)
         await self._answer(update, "Enregistré")
-        text, kb = v.settings_view(rs, await self.db.ai_spend_today())
+        text, kb = v.settings_view(rs, await self.db.ai_spend_today(), await self.db.muted(update.effective_chat.id))
         try:
             await q.message.edit_text(text, reply_markup=kb)
         except BadRequest:
@@ -1054,6 +1056,16 @@ class HunterBot:
                 await q.message.delete()
             except TelegramError:
                 pass
+            if deal.listing.model_name and not deal.alert_name:
+                await self.app.bot.send_message(
+                    chat_id, f"🙈 Ignoré : {v.e(deal.listing.title[:50])}", reply_markup=v.Kb(
+                        [[v.Btn(f"🔇 Plus jamais de {deal.listing.model_name[:34]}", callback_data=f"d:mute:{lid}")]]))
+        elif action == "mute":
+            muted = await self.db.muted(chat_id)
+            muted[deal.listing.model_key or ""] = deal.listing.model_name or ""
+            await self.db.set_muted(chat_id, muted)
+            await self._answer(update, "Modèle masqué")
+            await self._lock(update, "🔇 Modèle masqué. Pour le remettre : /settings")
 
 
 def run(settings: Settings) -> None:

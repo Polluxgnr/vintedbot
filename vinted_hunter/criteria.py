@@ -44,6 +44,9 @@ SYNONYMS: list[str] = [
     r"polos?",
     r"shorts?|bermudas?|pantaloncin\w+",
     r"chaussures?|shoes?|baskets?|sneakers?|schuhe|scarpe|zapatillas?|zapatos|schoenen",
+    r"trenchs?|trench ?coats?|impers?|impermeables?",
+    r"costumes?|blazers?|smokings?|anzug|abiti?|trajes?",
+    r"survetements?|joggings?|tracksuits?|tuta|chandal|trainingsanzug",
     r"casquettes?|caps?|gorras?|cappellin\w+",
     r"bonnets?|beanies?|mutze",
     r"sacs?|bags?|borsa|borse|bolsos?|tasche|tas",
@@ -80,7 +83,23 @@ _COLOR_RX = {k: re.compile(rf"\b(?:{p})\b") for k, (_, p) in COLORS.items()}
 _COLOR_PARENT = {"marine": "bleu", "bordeaux": "rouge", "kaki": "vert", "turquoise": "bleu"}
 
 _BOOK = re.compile(r"\b(?:livres?|romans?|bd|bandes? dessinees?|mangas?|comics?|books?|novels?|essais?|biographies?|"
-                   r"isbn|editions? de poche|format poche|libros?|libri|buch|bucher)\b")
+                   r"isbn|editions? de poche|format poche|tomes?|libros?|libri|buch|bucher)\b")
+_POCKET = re.compile(r"\bpoche\b")          # "stephen king ça poche", unless a garment is named
+# Shoes sold by model name: "dunk low 43" gives a size.
+_SHOES = re.compile(r"\b(?:dunk|jordan|air max|air force|samba|gazelle|spezial|campus|converse|chuck|vans|martens|new balance|"
+                    r"asics|salomon|birkenstock|timberland|puma|onitsuka|yeezy)\b")
+# Words the user says but sellers rarely write: they never disqualify a listing.
+_GENERIC = re.compile(r"^(?:appareils?|photos?|argentique|numerique|casques?|ecouteurs?|consoles?|telephones?|smartphones?|"
+                      r"baskets?|sneakers?|chaussures?|bottines?|bottes?|maillots?|ordinateurs?|portables?|enceintes?|"
+                      r"main|jeux?|video|montres?|lunettes?|pointure|pas|t|as|ai|ce|cette|mon|ma|on|dans|voila|stp|svp|"
+                      r"bonjour|salut|recherche|cherches?|veux|voudrais|trouver|achete|besoin|genre|type|style|modele)$")
+# Details that matter but are often left out: absent = "à vérifier" on the card, never a rejection.
+_QUALIFIER = re.compile(r"^(?:laine|merinos|coton|lin|soie|cachemire|cuir|velours|daim|nylon|polyester|fleurie?s?|imprimee?s?|"
+                        r"slim|fit|regular|oversize|ample|droit|court|longue?s?|col|rond|roule|zippe|capuche|brodee?s?|"
+                        r"complete?s?|collector|scellee?s?|original\w*|authentique|officiel|edition|limitee|luxe|"
+                        r"homme|femme|hommes|femmes|unisexe|mixte|men|women|mens|womens)$")
+_GENDER = {"homme": re.compile(r"\b(?:hommes?|men|mens)\b"), "femme": re.compile(r"\b(?:femmes?|women|womens)\b"),
+           "enfant": re.compile(r"\b(?:enfants?|bebe|garcon|fille|kids?|junior)\b")}
 _GAME = re.compile(r"\b(?:jeux?|games?|pokemon)\b")
 _NOT_BOOK = re.compile(r"\b(?:jouets?|puzzles?|dvd|blu ?ray|films?|deguisements?|costumes?|t ?shirts?|pyjamas?|figurines?|"
                        r"jeux video|peluches?|mugs?|posters?)\b")
@@ -95,14 +114,14 @@ _RANGE_RX = re.compile(rf"\b(?:entre|de|between) {_NUM}{_EUR}? (?:et|a|and|to) {
 _PRICE_MAX_RX = [
     re.compile(rf"\b(?:a )?(?:moins de|sous(?: les)?|under|below|max(?:imum)?|jusqu a|budget(?: max(?:imum)?)?(?: de)?|"
                rf"pas plus de|inferieur a){_EUR}? {_NUM}{_NOT_UNIT}{_EUR}?\b"),
-    re.compile(rf"\b{_NUM}{_EUR} (?:max(?:imum)?|et moins|or less|grand max)\b"),
+    re.compile(rf"\b{_NUM}{_NOT_UNIT}{_EUR}? (?:max(?:imum)?|et moins|or less|grand max)\b"),
     re.compile(rf"\b(?:a |pour )?{_NUM}{_EUR}\b"),
 ]
-_PRICE_MIN_RX = re.compile(rf"\b(?:plus de|au moins|over|above|min(?:imum)?|a partir de) {_NUM}{_EUR}\b")
+_PRICE_MIN_RX = re.compile(rf"\b(?<!pas )(?:plus de|au moins|over|above|min(?:imum)?|a partir de) {_NUM}{_EUR}\b")
 _LETTER_SIZE = r"(xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl)"
 _SIZE_RX = [
     re.compile(rf"\b(?:tailles?|sizes?|pointures?|t) (?:{_LETTER_SIZE})\b(?: ?(?:ou|or|/|et) {_LETTER_SIZE}\b)?"),
-    re.compile(r"\b(?:tailles?|sizes?|pointures?) (?:eu |fr |w)?(\d{2}(?:p5)?)\b(?: ?(?:ou|or|/|et) (\d{2}(?:p5)?)\b)?"),
+    re.compile(r"\b(?:tailles?|sizes?|pointures?) (?:eu |fr |w)?(\d{1,2}(?:p5)?)(?: [12]/3)?\b(?: ?(?:ou|or|/|et) (\d{1,2}(?:p5)?)\b)?"),
     re.compile(r"\b(w\d{2})\b(?: ?/? ?(l\d{2})\b)?"),
 ]
 _BARE_SIZE = re.compile(r"(?<![\w'’-])(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL)(?![\w'’-])")   # "polo Lacoste M": capitals only
@@ -151,7 +170,8 @@ def parse_request(text: str) -> dict:
     isbn = _ISBN.search(text or "")
     t = _prep(text)
     rest = t
-    book = bool(isbn or _BOOK.search(t))
+    clothes = any(rx.search(t) for rx in _SYN_IN) or bool(_SHOES.search(t))
+    book = bool(isbn or _BOOK.search(t) or (_POCKET.search(t) and not clothes))
     out["kind"] = "book" if book else None
 
     def take(m: re.Match) -> None:
@@ -205,6 +225,9 @@ def parse_request(text: str) -> dict:
         if not out["sizes"] and (m := _BARE_SIZE.search(text or "")):
             out["sizes"].append(m.group(1))
             rest = re.sub(rf"\b{m.group(1).lower()}\b", " ", rest, count=1)
+        if not out["sizes"] and clothes and (m := re.search(r"\b(3[4-9]|4\d|50)(p5)?(?: [12]/3)?\b(?! ?(?:euros?|eur|e|ans)\b)", rest)):
+            out["sizes"].append(m.group(1) + (".5" if m.group(2) else ""))        # "dunk low 43", "costume 48"
+            take(m)
 
     for rx, conds in _CONDITIONS:
         if m := re.search(rx, rest):
@@ -233,10 +256,23 @@ def parse_request(text: str) -> dict:
     rest = re.sub(r"\b(?:tee ?shirts?|t ?shirts?|tees?)\b", " t-shirt ", rest)
     words = re.sub(r"\s+", " ", _FILLER.sub(" ", rest.replace("t-shirt", "tXshirt"))).strip().replace("tXshirt", "t-shirt")
     words = re.sub(r"(\d)p(\d)", r"\1.\2", words)
+    out["gender"] = next((g for g, rx in _GENDER.items() if rx.search(t)), None) if not book else None
+    tokens = [w for w in _canon(words).split() if (len(w) > 1 or w.isdigit()) and w not in _STOP
+              and not re.fullmatch(r"packs?|lots?|multipack", w)]
+    if book:
+        out["require"] = tokens
+    else:
+        detail = _QUALIFIER.match if clothes else re.compile(r"^(?:homme|femme)s?$").match       # "ps5 slim" is a model
+        core = [w for w in tokens if not _GENERIC.match(w) and not detail(w)]
+        out["prefer"] = [w for w in tokens if detail(w) and w not in ("homme", "femme", "hommes", "femmes")]
+        # "casque" alone is a real request; "casque sony xm5" is found under "Sony XM5".
+        out["require"] = core if len(core) >= 2 else core + [w for w in tokens if _GENERIC.match(w) and len(w) > 3]
+        if core and tokens != core:
+            drop = {w for w in tokens if w not in out["require"]}
+            words = " ".join(w for w in words.split() if _canon(w) not in drop) or words
+        words = " ".join(w for w in words.split() if not re.fullmatch(r"pas|t|as|ai|ce|cette|mon|ma|on|dans|voila|stp|svp", w))
     if not isbn:
         out["query"] = words or normalize(text)
-    out["require"] = [w for w in _canon(words).split() if (len(w) > 1 or w.isdigit()) and w not in _STOP
-                      and not re.fullmatch(r"packs?|lots?|multipack", w)]
     return out
 
 
@@ -247,10 +283,11 @@ def apply_to_spec(spec: SearchSpec, parsed: dict) -> SearchSpec:
         spec.conditions = [Condition(c) for c in parsed["conditions"]]
     if parsed.get("sizes"):
         spec.sizes = list(dict.fromkeys(spec.sizes + parsed["sizes"]))
-    for field in ("must", "must_not", "labels", "colors", "require"):
+    for field in ("must", "must_not", "labels", "colors", "require", "prefer"):
         setattr(spec, field, list(dict.fromkeys(getattr(spec, field) + parsed.get(field, []))))
     spec.kind = spec.kind or parsed.get("kind")
     spec.isbn = spec.isbn or parsed.get("isbn")
+    spec.gender = spec.gender or parsed.get("gender")
     if parsed.get("goal") == "personal":
         spec.goal = "personal"
     return spec
@@ -339,6 +376,9 @@ def mismatch(listing: Listing, spec: SearchSpec | None) -> str | None:
             return "critère exclu dans l'annonce"
     if spec.colors and _color_ok(listing, spec.colors) is False:
         return f"couleur ≠ {color_label(spec.colors)}"
+    if spec.gender and (section := normalize(listing.category or "").split(" ")[0].rstrip("s")) in _GENDER \
+            and section != spec.gender:
+        return f"rayon {section}"
     if spec.kind == "book" and _NOT_BOOK.search(normalize(f"{listing.title} {listing.category or ''}")):
         return "pas un livre"
     if spec.isbn and (isbn := re.sub(r"\D", "", listing.attrs.get("ISBN", ""))) and isbn != spec.isbn:
@@ -366,6 +406,8 @@ def unknowns(listing: Listing, spec: SearchSpec) -> list[str]:
         out.append("couleur")
     if spec.conditions and listing.condition is Condition.UNKNOWN:
         out.append("état")
+    text = _text(listing)
+    out += [w for w in spec.prefer if not _has_word(w, text, text.replace(" ", ""))]
     if spec.isbn and spec.isbn not in re.sub(r"[ -]", "", _text(listing)):
         out.append("ISBN")
     return out

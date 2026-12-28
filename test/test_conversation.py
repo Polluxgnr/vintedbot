@@ -318,3 +318,19 @@ async def test_bought_from_the_radar_reaches_the_portfolio(tmp_path, monkeypatch
         await c.tap("open")
         await c.tap("Acheté")
         assert "Switch OLED" in await c.say("/portfolio")
+
+
+async def test_mute_a_model_from_an_ignored_card(tmp_path, monkeypatch):
+    async with open_chat(tmp_path, monkeypatch) as c:
+        from vinted_hunter.config import RuntimeSettings
+        from vinted_hunter.models import Valuation
+        from vinted_hunter.scoring import build_deal
+        l = item(1, "Switch OLED", 120, model_key="consoles:switch_oled", model_name="Switch OLED", niche_id="consoles")
+        await c.db.save_deal(build_deal(l, Valuation(fair_value=220, confidence=.8), None, RuntimeSettings()), CHAT)
+        c.tg.calls.append(("x", {"reply_markup": {"inline_keyboard": [[{"text": "ign", "callback_data": "d:ign:1"}]]}}))
+        await c.tap("ign")
+        await c.tap("Plus jamais")
+        assert await c.db.muted(CHAT) == {"consoles:switch_oled": "Switch OLED"}
+        assert "Modèles masqués : Switch OLED" in await c.say("/settings")
+        await c.tap("Ne plus rien masquer")
+        assert await c.db.muted(CHAT) == {}

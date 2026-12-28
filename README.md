@@ -29,6 +29,7 @@ Le PC doit rester allumé (Paramètres → Système → Alimentation → Veille 
 
 - Une alerte précise envoie **toute annonce qui correspond**, d'un vendeur sûr, sans condition de revente. Quand le vendeur n'a pas indiqué la taille ou la couleur, la carte le signale.
 - Les produits s'écrivent dans toutes les langues de Vinted : « pull » trouve aussi « maglione », « jersey », « trui ».
+- Matière, coupe, « homme/femme » : jamais éliminatoires si le vendeur les oublie, la carte dit quoi vérifier.
 - `/watches` : voir les critères, modifier (en réécrivant la phrase), mettre en pause, supprimer.
 - Une phrase sans critère (« ps5 slim ») lance une recherche de revente, avec le filtre « pépites ».
 
@@ -83,7 +84,9 @@ Every card says what blocked it (🚫), and 🔍 *Détail du calcul* shows each 
 ## Database that grows and learns
 
 - **Harvester:** every request not needed for the live feeds crawls all 18 niches and ~260 catalog models (cheapest first, several pages). Everything goes into price memory and sales tracking, at no AI cost. For a one-off big run, use `python -m vinted_hunter harvest --minutes 60` (stop the bot first so they don't share the request budget).
-- **Calibration:** every 6 h, each model's price is relearned from 30 days of observations and confirmed sales. Fake-prone niches use the upper part of the market. Learnt prices are bounded between −40 % and +50 % of the seed price, and 7-day trends are tracked.
+- **Valuation:** real sales count one each, all asking prices together count as 8 sales (at 88 %, the measured gap between asking and selling), and the catalogue seed price as 2. Backtested by leave-one-out on about 2,600 tracked sales: typical error 22 % (28 % before), overestimates above 25 % down from 38 % to about 26 % of the cases.
+- **Chance of profit:** share of past sales of the model that would have covered your total cost. A pépite needs 80 %. In the backtest, "90 %" came true 90 % of the time.
+- **Rarity:** a price shared by more than 10 % of the model's listings is the going rate or a counterfeit flood (New Balance 9060 "new" at 45-65 € in every size), never a pépite.
 - **Niche study:** `/etude` in Telegram, or `python -m vinted_hunter study --json study.json`. It ranks niches and models by opportunity: deals per day × typical profit, weighted by fake risk and price homogeneity. Each model is measured against its own observed market.
 
 ## Sales database
@@ -171,7 +174,7 @@ python -m vinted_hunter analyze https://www.vinted.fr/items/123
 
 ## Notes
 
-- **Rate and blocks:** 5 to 7 s between requests, at most **150 requests per hour** (`VINTED_MAX_REQUESTS_PER_HOUR`), of which 20 % are reserved for your own searches. On a refusal the bot stops at once: 10 min doubling up to 6 h for a rate limit, 6 h then 24 h for an anti-bot challenge. The pause survives a restart and you get a Telegram message when it lasts, and when it ends. No proxy rotation or anti-bot evasion: if Vinted refuses automated access, the bot waits.
+- **Rate and blocks:** 5 to 7 s between requests, at most **150 requests per hour** (`VINTED_MAX_REQUESTS_PER_HOUR`), halved after each refusal and raised by 10 per quiet hour, of which 20 % are reserved for your own searches. On a refusal the bot stops at once: 10 min doubling up to 6 h for a rate limit, 6 h then 24 h for an anti-bot challenge. The pause survives a restart and you get a Telegram message when it lasts, and when it ends. No proxy rotation or anti-bot evasion: if Vinted refuses automated access, the bot waits.
 - **Vinted's terms** do not allow automated collection. Use it knowingly.
 - **Languages:** vinted.fr shows listings from all over Europe. Foreign listings are translated into French, by the AI or, when OpenRouter is unreachable, by the free MyMemory API. Defects are read in FR/EN/IT/ES/DE/NL/PT (« non si accende », « defekt », « for parts »…), and a broken or « sold as is » item is never a pépite.
 - **Database location:** `%USERPROFILE%\.vinted_hunter`, outside any synced folder.

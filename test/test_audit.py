@@ -6,9 +6,10 @@ import pytest
 from test_core import CATALOG, make
 from vinted_hunter.ai.llm import LLM
 from vinted_hunter.config import RuntimeSettings
-from vinted_hunter.criteria import apply_to_spec, mismatch, parse_request
+from vinted_hunter.criteria import apply_to_spec, mismatch, parse_request, unknowns
 from vinted_hunter.engine import Hunter
-from vinted_hunter.models import Condition, SearchSpec
+from vinted_hunter.market import chance_above, estimate
+from vinted_hunter.models import Condition, SearchSpec, Valuation
 from vinted_hunter.vinted.client import VintedClient, VintedUnavailable
 from vinted_hunter.vinted.parser import PageChanged, parse_catalog_html, parse_grid_summary, parse_item_page
 
@@ -66,11 +67,17 @@ def _spec(text):
 @pytest.mark.parametrize("text,query,price,sizes", [
     ("tee carhartt moins de 10 € en super bon état avec un logo graphique", "t-shirt carhartt", 10, []),
     ("alerte moi pour un rolex submariner sous 5000 €", "rolex submariner", 5000, []),
-    ("chaussures new balance 990 taille 42,5 1 500 euros max", "chaussures new balance 990", 1500, ["42.5"]),
+    ("chaussures new balance 990 taille 42,5 1 500 euros max", "new balance 990", 1500, ["42.5"]),
     ("polo lacoste M 9,50€", "polo lacoste", 9.5, ["M"]),
     ("super nintendo", "super nintendo", None, []),
     ("thinkpad t14 budget 300", "thinkpad t14", 300, []),
     ("carte graphique rtx 3070", "carte graphique rtx 3070", None, []),
+    ("je voudrais une veste north face noire en L pas plus de 60 balles", "veste north face", 60, ["L"]),
+    ("t'as pas des nike dunk low 43 à moins de 70€", "nike dunk low", 70, ["43"]),
+    ("un jean levis 501 noir w31 l32 bon état 25 max", "jean levis 501", 25, ["W31", "L32"]),
+    ("baskets adidas samba og blanches 41 1/3 60€", "adidas samba og", 60, ["41"]),
+    ("appareil photo argentique canon ae-1 moins de 100€", "canon ae 1", 100, []),
+    ("costume bleu marine 48 homme", "costume", None, ["48"]),
 ])
 def test_sentences(text, query, price, sizes):
     s = _spec(text)
@@ -134,6 +141,7 @@ async def test_antibot_challenge_stops_everything_and_survives_a_restart():
     again = VintedClient(min_interval=0)
     again.restore_block(c.block_state())
     assert again.circuit_open and again.blocked_since == c.blocked_since
+    assert again.max_per_hour == 180 and again.cap == 360          # half the pace after a refusal, remembered
     await c.close()
 
 
@@ -156,3 +164,53 @@ def test_pepite_needs_the_ai():
     from vinted_hunter.scoring import AI_PENDING, gate_fails
     deal, consoles = _pepite_candidate(), CATALOG.get("consoles")
     assert AI_PENDING in gate_fails(deal, consoles, RuntimeSettings(quality_mode=False), require_market=False)
+
+
+def test_details_sellers_omit_are_flagged_not_required():
+    s = _spec("pull uniqlo homme laine mérinos gris taille S moins de 20 €")
+    l = make("Pull Uniqlo gris", 12, size="S", details_loaded=True, category="Hommes Pulls")
+    assert mismatch(l, s) is None and unknowns(l, s) == ["laine", "merinos"]
+    assert "rayon femme" in mismatch(l.model_copy(update={"category": "Femmes Pulls"}), s)
+
+
+def test_pocket_book_without_the_word_book():
+    s = _spec("stephen king ça poche 4 €")
+    assert s.kind == "book" and s.price_max == 4 and s.labels == ["poche"]
+
+
+def test_value_follows_real_sales_not_the_seed():
+    """Moncler jackets: seeded at 550 €, really sold around 150 €."""
+    sold = [(p, Condition.VERY_GOOD) for p in (135, 140, 145, 148, 150, 152, 155, 160, 163, 165, 170, 175)]
+    v = estimate(Condition.VERY_GOOD, reference=550, comps=[(220, Condition.VERY_GOOD)] * 30, sold=sold)
+    assert 150 < v.fair_value < 215 and chance_above(v.dist, 130) > 0.9 and chance_above(v.dist, 172) < 0.2
+
+
+def test_unprofitable_history_blocks_the_pepite():
+    from vinted_hunter.scoring import build_deal, gate_fails
+    v = Valuation(fair_value=200, low=100, high=300, confidence=0.9, dist=[60 + 10 * i for i in range(19)], dist_n=40)
+    d = build_deal(make("Switch OLED", 110, details_loaded=True), v, CATALOG.get("consoles"), RuntimeSettings())
+    assert d.valuation.resale_chance < 0.8
+    assert any("ventes passées" in f for f in gate_fails(d, CATALOG.get("consoles"), RuntimeSettings()))
+
+
+def test_crowded_price_is_not_a_bargain():
+    from vinted_hunter.scoring import build_deal, gate_fails
+    v = Valuation(fair_value=121, low=100, high=140, confidence=0.9, crowd=0.3)
+    d = build_deal(make("New Balance 9060", 45, Condition.NEW, details_loaded=True), v, CATALOG.get("sneakers"), RuntimeSettings())
+    assert any("contrefaçons" in f for f in gate_fails(d, CATALOG.get("sneakers"), RuntimeSettings()))
+
+
+@pytest.mark.parametrize("title,ok", [("MacBook Pro M1 écran à remplacer", False), ("iPhone 15 pro Lock", False),
+                                      ("MacBook Pro M1 comme neuf", True)])
+def test_repair_and_locked(title, ok):
+    from vinted_hunter.inspection import inspect_listing
+    assert (not [f for f in inspect_listing(make(title, 300), None).defects if f.impact >= 0.3]) is ok
+
+
+@pytest.mark.parametrize("niche,title,known", [
+    ("apple_tech", "Airpod pro 2 sinistra", False), ("retro_gaming", "One Piece Unlimited Cruise SP 2 3DS", False),
+    ("retro_gaming", "Nintendo 3DS Azul", True), ("outdoor_premium", "Arc'teryx Beta pants Gore-tex", False),
+])
+def test_unseen_sample_intruders(niche, title, known):
+    m = CATALOG.get(niche).identify(title, None, 90)
+    assert bool(m and not m.generic) is known

@@ -75,12 +75,13 @@ WELCOME = (
 HELP_PAGES = {
     "cote": (
         "📈 <b>Comment est calculée la cote</b>\n\n"
-        "La cote = le prix auquel l'article <b>se revend réellement</b> sur Vinted. Elle mélange jusqu'à 3 sources :\n\n"
-        "1️⃣ <b>Référence</b> : prix de revente typique du modèle (catalogue de ~300 modèles), poids 0,5.\n"
-        "2️⃣ <b>Marché</b> : les prix de toutes les annonces similaires vues par le bot (45 derniers jours). "
-        "Chaque prix est ramené à l'état « très bon », les extrêmes sont retirés, on prend la médiane puis on retire 10 % "
-        "(un prix demandé n'est pas un prix vendu). Poids 0,3 à 0,9 selon le nombre d'annonces.\n"
-        "3️⃣ <b>IA</b> : estimation du modèle complet (poids 0,35 au tri, 0,5 après photos, 0,8 en analyse experte).\n\n"
+        "C'est le prix auquel l'article <b>se vend réellement</b> sur Vinted, appris de la base du bot :\n\n"
+        "1️⃣ <b>Ventes réelles</b> : le bot revient voir les annonces ; vendues, leur dernier prix compte. C'est la source "
+        "principale : 30 ventes pèsent presque 4 fois plus que tous les prix affichés.\n"
+        "2️⃣ <b>Prix affichés</b> des 90 derniers jours, ramenés à 88 % (écart mesuré entre prix demandé et prix vendu).\n"
+        "3️⃣ <b>Prix de départ</b> du catalogue et <b>avis de l'IA</b> : seulement tant qu'il y a peu de ventes.\n\n"
+        "Vérifié sur 2 600 ventes : l'écart typique avec le prix de vente est de 22 %, et une vente sur quatre se fait "
+        "nettement moins cher que la cote.\n\n"
         "Puis :\n"
         "• <b>État</b> : neuf étiquette ×1,18 · neuf ×1,08 · très bon ×1 · bon ×0,86 · satisfaisant ×0,68\n"
         "• <b>Plafond prix neuf</b> (high-tech, maison…) : jamais plus de 90 % du prix neuf\n"
@@ -89,12 +90,11 @@ HELP_PAGES = {
         "Produit absent du catalogue ? Le bot compare avec les autres résultats de la même recherche."
     ),
     "confiance": (
-        "🎯 <b>La confiance de la cote</b> (0–97 %)\n\n"
-        "Elle dit à quel point la cote est fiable :\n"
-        "• <b>Quantité de preuves</b> : plus il y a de sources (référence + marché + IA) et d'annonces comparables, "
-        "plus elle monte.\n"
-        "• <b>Accord entre les sources</b> : si la référence dit 200 € et le marché 210 €, confiance haute. "
-        "Si l'une dit 100 € et l'autre 300 €, elle chute.\n\n"
+        "🎯 <b>La confiance de la cote</b> (0–95 %)\n\n"
+        "Elle monte avec le nombre de ventes et d'annonces, et baisse quand les prix sont dispersés (de 60 à 250 €, ce "
+        "n'est pas un seul produit).\n\nMesuré : au-dessus de 80 %, l'erreur typique est de 18 % ; vers 40 %, de 48 %.\n\n"
+        "🎲 <b>Rentable dans X % des cas</b> : la part des ventes passées de ce modèle qui t'auraient remboursé, frais compris. "
+        "Quand le bot annonce 90 %, c'est vrai 9 fois sur 10.\n\n"
         "≥ 70 % : solide · 40–70 % : correct · &lt; 40 % : à vérifier soi-même."
     ),
     "profit": (
@@ -109,7 +109,7 @@ HELP_PAGES = {
         "Somme de points :\n"
         "• Profit : jusqu'à 38 (≈24 au profit minimum visé)\n"
         "• Marge : jusqu'à 22 (100 % de marge = 22)\n"
-        "• Confiance de la cote : jusqu'à 15\n"
+        "• Confiance de la cote : jusqu'à 8 · chance de revente : de −7 à +7\n"
         "• Fiabilité vendeur : jusqu'à 10\n"
         "• Fraîcheur : jusqu'à 8 (annonce de moins d'1 h = moins de concurrence)\n"
         "• Demande (favoris/vues) : jusqu'à 7\n\n"
@@ -138,7 +138,9 @@ HELP_PAGES = {
         "• description lue en entier, pièces manquantes et défauts déduits\n"
         "• prix ≥ 35 % sous la cote, mais pas &lt; 30 % de la cote (= autre produit ou arnaque)\n"
         "• profit ≥ 30 € (ou le min de la niche) et marge ≥ 40 %\n"
-        "• confiance de la cote ≥ 60 %, score ≥ 55\n"
+        "• confiance de la cote ≥ 60 %, score ≥ 55, rentable dans ≥ 80 % des cas\n"
+        "• <b>prix rare</b> : au plus 10 % des annonces du modèle à ce prix ou moins. Beaucoup de « neufs » au même prix cassé, "
+        "ce sont des contrefaçons, pas des affaires\n"
         "• vendeur pas 🔴, aucun signal d'arnaque\n"
         "• <b>vérification du marché en direct</b> : le bot recherche le modèle exact sur Vinted à l'instant, "
         "compare avec au moins 3 annonces identiques en ligne (même état) : au plus 1 moins chère, et ≥ 25 % sous la médiane\n"
@@ -209,7 +211,7 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     if v.new_price:
         lines.append(f"🏷 Prix neuf ≈ {v.new_price:.0f} €  (−{max(0, 1 - l.price / v.new_price) * 100:.0f}%)")
     if v.fair_value:
-        lines.append(f"📈 Cote ≈ <b>{v.fair_value:.0f} €</b> ({v.low or v.fair_value:.0f}–{v.high or v.fair_value:.0f})  ·  confiance {v.confidence * 100:.0f}%")
+        lines.append(f"📈 Se vend <b>{v.fair_value:.0f} €</b> ({v.low or v.fair_value:.0f}–{v.high or v.fair_value:.0f})  ·  confiance {v.confidence * 100:.0f}%")
     else:
         if not d.alert_name:
             lines.append("📈 Cote inconnue (pas assez d'annonces comparables)")
@@ -235,6 +237,9 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     if d.profit is not None:
         label = "Économie vs cote" if personal else "Profit net"
         lines.append(f"💰 {label} <b>{d.profit:+.0f} €</b> ({d.margin_pct:+.0f}%)")
+    if v.resale_chance is not None and not d.alert_name:
+        basis = f"{v.dist_n} ventes réelles" if v.dist_n >= 12 else "ventes et prix affichés"
+        lines.append(f"🎲 Rentable dans <b>{v.resale_chance * 100:.0f} %</b> des cas ({basis})")
     if d.market_check:
         lines.append(market_line(d))
     if v.trend_pct is not None and abs(v.trend_pct) >= 5:
@@ -309,8 +314,10 @@ def criteria_text(spec) -> str:
     """Every filter on its own line, exactly as it will be applied."""
     from ..criteria import color_label
     rows = [("📚 Livre" if spec.kind == "book" else "🔎 Recherche", spec.query)]
-    if spec.require:
-        rows.append(("🔤 Mots exigés", ", ".join(spec.require)))
+    if spec.prefer:
+        rows.append(("➕ Si possible", ", ".join(spec.prefer)))
+    if spec.gender:
+        rows.append(("👤 Rayon", spec.gender))
     if spec.price_min or spec.price_max:
         rows.append(("💶 Prix", " ".join(filter(None, [spec.price_min and f"dès {spec.price_min:g} €",
                                                       spec.price_max and f"jusqu'à {spec.price_max:g} €"]))))
@@ -610,7 +617,7 @@ SETTINGS_FIELDS = {
 }
 
 
-def settings_view(rs: RuntimeSettings, spend: float) -> tuple[str, Kb]:
+def settings_view(rs: RuntimeSettings, spend: float, muted: dict[str, str] | None = None) -> tuple[str, Kb]:
     pep = rs.alert_mode == "pepites"
     lines = ["⚙️ <b>Réglages</b>\n",
              f"Mode d'alerte : <b>{'🔥 pépites vérifiées seulement' if pep else 'normal'}</b>"]
@@ -628,6 +635,9 @@ def settings_view(rs: RuntimeSettings, spend: float) -> tuple[str, Kb]:
     lines.append(f"\n💸 Dépense IA aujourd'hui : <b>{spend:.3f}$</b> / {rs.ai_daily_budget_usd:g}$")
     rows.append([Btn(f"🎓 Auto-expert {'✅' if rs.auto_deep else '⬜'}", callback_data="s:auto_deep:t"),
                  Btn(f"🔕 Pause {'✅' if rs.alerts_paused else '⬜'}", callback_data="s:alerts_paused:t")])
+    if muted:
+        lines.append("• Modèles masqués : " + e(", ".join(muted.values())))
+        rows.append([Btn("🔊 Ne plus rien masquer", callback_data="s:muted:t")])
     rows.append([Btn(f"🌙 Heures calmes {'✅' if rs.quiet_hours else '⬜'}", callback_data="s:quiet_hours:t")])
     return "\n".join(lines), Kb(rows)
 
