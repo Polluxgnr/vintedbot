@@ -1080,7 +1080,7 @@ def run(settings: Settings) -> None:
         bot = HunterBot(settings)
         try:
             # bootstrap_retries=-1: keep retrying the initial connection instead of aborting
-            bot.build().run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True,
+            bot.build().run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=False,   # answer what came in while off
                                     bootstrap_retries=-1)
             return                                    # clean stop (Ctrl+C)
         except (NetworkError, TimedOut, RuntimeError) as exc:
