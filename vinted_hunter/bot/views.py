@@ -332,6 +332,18 @@ def criteria_text(spec) -> str:
     return "\n".join(f"{k} : <b>{e(val)}</b>" for k, val in rows)
 
 
+def known_price_text(k: dict | None) -> str:
+    if not k:
+        return ""
+    lines = [f"\n\n💡 <b>{e(k['name'])}</b>, d'après ma base ({k['sold']} ventes suivies, {k['seen']} annonces) :"]
+    for cond, r in k["rows"].items():
+        target = f", bonne affaire sous <b>{r['max']:.0f} €</b>" if r["max"] >= 5 else ""
+        lines.append(f"• {cond} : se vend ~{r['sells']:.0f} €{target}")
+    if k["days"]:
+        lines.append(f"• vendu en ~{k['days']:.0f} jours")
+    return "\n".join(lines)
+
+
 def health_line(vinted) -> str:
     return f"\n\n🔴 <i>{e(vinted.status_text())}</i>" if vinted.circuit_open else ""
 

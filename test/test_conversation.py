@@ -334,3 +334,17 @@ async def test_mute_a_model_from_an_ignored_card(tmp_path, monkeypatch):
         assert "Modèles masqués : Switch OLED" in await c.say("/settings")
         await c.tap("Ne plus rien masquer")
         assert await c.db.muted(CHAT) == {}
+
+
+async def test_blocked_search_still_gives_the_price_to_aim_for(tmp_path, monkeypatch):
+    async with open_chat(tmp_path, monkeypatch) as c:
+        await c.db.track([item(i, "Switch OLED", 180 + i, model_key="consoles:switch_oled", niche_id="consoles") for i in range(20)])
+        for i in range(20):
+            await c.db.update_tracking(i, "sold", 180 + i)
+        c.vinted.circuit_open = True
+        out = await c.say("switch oled")
+        assert "20 ventes suivies" in out and "bonne affaire sous" in out
+        target = int(re.search(r"Très bon état : se vend ~\d+ €, bonne affaire sous (\d+)", out).group(1))
+        assert 100 < target < 130                                   # 35 % under ~190 €
+        assert "20 ventes suivies" in await c.say("/price switch oled")
+        assert "pas encore de prix" in await c.say("/price grille-pain rouge")

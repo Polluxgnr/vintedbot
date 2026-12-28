@@ -378,7 +378,8 @@ class HunterBot:
         except VintedUnavailable as exc:
             await status.edit_text(
                 f"🔴 {v.e(exc)}.\n\nLa recherche n'a pas pu se faire, ce n'est donc <b>pas</b> « aucun résultat ». "
-                "Tu peux créer l'alerte quand même, ou chercher directement sur Vinted :",
+                "Tu peux créer l'alerte quand même, ou chercher directement sur Vinted :"
+                + v.known_price_text(await self.hunter.known_price(spec.query, rs)),
                 reply_markup=v.Kb([[v.Btn("🔔 Créer l'alerte", callback_data="sv")],
                                    [v.Btn("🛒 Ouvrir sur Vinted", url=v.vinted_url(spec))]]))
             return
@@ -701,7 +702,8 @@ class HunterBot:
         try:
             report = await self.hunter.price_check(query)
         except VintedUnavailable as exc:
-            await status.edit_text(f"⏳ {v.e(exc)}")
+            known = v.known_price_text(await self.hunter.known_price(query, await self._rs(chat_id)))
+            await status.edit_text(f"🔴 {v.e(exc)}." + (known or "\n\nJe n'ai pas encore de prix pour ce produit."))
             return
         await status.edit_text(v.price_report(report), link_preview_options=LinkPreviewOptions(is_disabled=True))
 

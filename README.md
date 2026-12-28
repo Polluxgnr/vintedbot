@@ -132,7 +132,7 @@ Resale prices are seeds; live comparables and real sales take over as data accum
 - **A Vinted link:** full analysis (photos, price estimate, live market check, verdict, negotiation message).
 - **/hunt:** guided search in 2 steps.
 - **/top:** the sortable radar.
-- **/price:** market prices by condition, plus real sales.
+- **/price:** market prices by condition, plus real sales. When Vinted refuses the bot, it answers from its own database with the most to pay.
 - **/niches, /watches, /portfolio, /stats, /settings.**
 - **/aide:** how the price estimate, confidence, score, seller trust, pépites, the sales database and the AI cascade work.
 - **Daily digest** at 9:00.

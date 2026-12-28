@@ -689,6 +689,27 @@ class Hunter:
                                      "alert_name": deal.alert_name, "unknowns": deal.unknowns})
         return self._gate(new, niche, rs, None)
 
+    async def known_price(self, query: str, rs: RuntimeSettings) -> dict | None:
+        """What the database already knows about a product, without asking Vinted: sale price per condition and the
+        most to pay for a purchase that keeps the pépite rules."""
+        niche = self.niches.guess(query)
+        ref = niche.identify(query) if niche else None
+        if not niche or not ref:
+            return None
+        history, sales = await self._market(f"{niche.id}:{ref.key}")
+        rows = {}
+        for cond in (Condition.NEW, Condition.VERY_GOOD, Condition.GOOD):
+            v = estimate(cond, reference=ref.resale, comps=[(p, c) for _, p, c in history], sold=(sales or {}).get("prices"))
+            fair = v.fair_value or 0
+            # Highest total cost that leaves the minimum profit, the minimum discount and 80 % of profitable sales.
+            floor = v.dist[max(0, round((1 - rs.min_chance) * 20) - 1)] if v.dist else fair
+            cost = min(fair - max(rs.min_profit_eur, niche.min_profit or 0), floor)
+            price = (cost - rs.protection_fixed_eur - niche.shipping_eur) / (1 + rs.protection_pct / 100)
+            rows[cond.label] = {"sells": fair, "low": v.low, "high": v.high,
+                                "max": max(0, min(price, fair * (1 - rs.min_discount_pct / 100)))}
+        return {"name": ref.name, "rows": rows, "sold": (sales or {}).get("sold", 0), "days": (sales or {}).get("median_days"),
+                "seen": len(history)}
+
     async def price_check(self, query: str) -> dict:
         self._interactive += 1                         # the user is waiting: pause background scanning
         try:
