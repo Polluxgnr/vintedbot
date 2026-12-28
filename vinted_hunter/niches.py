@@ -28,7 +28,7 @@ GLOBAL_EXCLUDES = [
     r"\bfaux\b", r"\bcontrefacon\b", r"\bfactice\b", r"\bdisplay only\b", r"\bmaquette\b",
     r"\bicloud\b.*\b(?:bloque|lock)", r"\bbloque icloud\b",
     # wanted ads: "je cherche ps5", "cerco ps5", "busco", "suche", "WTB"
-    r"\b(?:je cherche|cherche|cerco|busco|suche|looking for|wtb)\b", r"^recherche\b", r"^achete\b",
+    r"\b(?:je cherche|cherche|cerco|busco|suche|procuro|procurando|zoek|gezocht|looking for|wtb)\b", r"^recherche\b", r"^achete\b",
 ]
 # Listings selling only the box/manual/case of a coveted model ("Contax T2 box"). Rejected unless the
 # title says the item comes *with* it ("Contax T2 avec boîte").
@@ -56,7 +56,8 @@ def normalize(text: str) -> str:
 
 # Phone/console cases in the other languages found on vinted.fr.
 _FOREIGN_CASE = re.compile(r"\b(?:funda|hulle|schutzhulle|handyhulle|cover|custodia|hoes|hoesje|case|carcasa|capa|etui|coque|"
-                           r"panzerglas|halterung)\b")
+                           r"panzerglas|halterung|"
+                           r"cover ?plates?|expansion card|harde schijf|alimentacion|alimentatore|netzteil|catena|charm)\b")
 
 
 class RefModel(BaseModel):
@@ -166,7 +167,8 @@ class Niche(BaseModel):
         if any(re.search(g, text) for g in self.game_guard):
             # "Zelda Majora's Mask 3DS" is a game, not a 3DS. But "Switch 2 Mario Kart World" at 420 € is the
             # console bundle: a game title only rules out hardware priced under half of it.
-            hits = [m for m in hits if not m.hardware or (price is not None and price >= m.resale * 0.5)]
+            # Retro consoles are too cheap for that rule: a sealed 3DS game costs as much as the console.
+            hits = [m for m in hits if not m.hardware or (m.resale >= 150 and price is not None and price >= m.resale * 0.5)]
         # A precise model beats a generic family ("Stanmore III" beats "Enceinte Marshall"),
         # then the longest pattern wins: "airpods pro 2" beats "airpods pro"
         return max(hits, key=lambda m: (not m.generic, max(len(p) for p in m.match))) if hits else None

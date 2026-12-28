@@ -37,6 +37,9 @@ DEFECTS = [
     ("drift", r"\bdrift\w*", "drift manettes", 0.08),
     ("fungus", r"champignons?|moisissures?", "champignons (optique)", 0.3),
     ("oxid", r"oxyd\w*|rouille", "oxydation", 0.15),
+    ("broken2", r"(?:ecran|batterie|dalle|vitre|clavier|moteur|connecteur) (?:est )?a (?:remplacer|changer|reparer)|a reparer\b|"
+                r"da sostituire|zu reparieren|needs? (?:repair|new screen)|te repareren", "réparation à faire", 0.4),
+    ("locked", r"\bsim ?lock\w*|\block(?:ed)?$|\block(?:ed)?\b(?! screen)|operateur bloque|bloque operateur", "téléphone verrouillé", 0.5),
     ("untested", r"non teste\w*|pas teste\w*|pas pu (?:le |la )?tester|sans garantie de fonctionnement", "non testé", 0.15),
     ("scratch", r"(?:grosses?|nombreuses?|profondes?|beaucoup de) rayures?", "rayures marquées", 0.08),
     ("scratch", r"\brayures?\b|\braye(?:e|es|s)?\b", "rayures", 0.03),

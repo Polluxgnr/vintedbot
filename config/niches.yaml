@@ -75,15 +75,15 @@ niches:
       - '\b(?:junior|enfant|kids?|bambin[oa]|kinder|bebe)\b'
     components: [{name: capuche, match: 'capuche', share: 0.12}]
     alone: []
-    exclude: ['\benfant\b', '\bkids\b', '\b(?:bonnet|beanie|berretto|gorro|mutze|muetze|toque|tuque|casquette|cap|hat|chapeau|cappello)\b',
+    exclude: ['\b(?:maat|taille|gr|size|taglia|talla) (?:5[6-9]|[67]\d|8\d|9[0-8]|1[0-6]\d)\b', '\b\d{1,2} ?(?:ans|anni|years|jahre|jaar|mois)\b', '\benfant\b', '\bkids\b', '\b(?:bonnet|beanie|berretto|gorro|mutze|muetze|toque|tuque|casquette|cap|hat|chapeau|cappello)\b',
               '\b(?:gants?|gloves?|handschuhe|guanti|chaussettes?|socks?|tour de cou|cache cou|neck gaiter|sac|bag|backpack|rucksack|sacoche|banane|ceinture|belt|porte cles|keychain)\b']
     red_flags: [étiquette intérieure absente (Arc'teryx a un code CR), logo brodé imprécis, prix < 35% de la cote]
     vision_checklist: [étiquettes intérieures et code produit, logo brodé, zips (YKK/Watertight), délaminage gore-tex, boulochage polaire]
     ai_hints: "Arc'teryx Beta/Alpha SV et Atom se revendent très vite. Les Nuptse 1996 700 sont souvent copiées."
     models:
-      - {key: arc_beta, name: Arc'teryx Beta (LT/AR/SL), match: ['arc ?teryx.*\bbeta\b'], resale: 280, new: 500}
-      - {key: arc_alpha, name: Arc'teryx Alpha SV/AR, match: ['arc ?teryx.*\balpha\b'], resale: 380, new: 800}
-      - {key: arc_atom, name: Arc'teryx Atom, match: ['arc ?teryx.*\batom\b'], resale: 150, new: 300}
+      - {key: arc_beta, name: Arc'teryx Beta (LT/AR/SL), match: ['arc ?teryx.*\bbeta\b'], resale: 280, new: 500, exclude: ['pants?', 'pantalon\w*', 'hose', 'trousers', 'bonnet', 'cap\b']}
+      - {key: arc_alpha, name: Arc'teryx Alpha SV/AR, match: ['arc ?teryx.*\balpha\b'], resale: 380, new: 800, exclude: ['pants?', 'pantalon\w*', 'hose', 'trousers', 'bonnet', 'cap\b']}
+      - {key: arc_atom, name: Arc'teryx Atom, match: ['arc ?teryx.*\batom\b'], resale: 150, new: 300, exclude: ['pants?', 'pantalon\w*', 'hose', 'trousers', 'bonnet', 'cap\b']}
       - {key: arc_tee, name: Arc'teryx t-shirt, match: ['arc ?teryx.*(?:t ?shirt|\btee\b|long sleeve|manches longues)'], resale: 40, generic: true}
       - {key: arc_other, name: Arc'teryx veste/polaire (autre), match: ['arc ?teryx.*(?:veste|jacket|polaire|fleece|doudoune|softshell|hardshell|shell|pantalon|pants?|gilet|vest|hoodie|anorak|parka)'], resale: 110, generic: true}
       - {key: nuptse, name: TNF Nuptse 1996, match: ['nuptse'], resale: 150, new: 330}
@@ -93,7 +93,7 @@ niches:
       - {key: moncler_maya, name: Moncler doudoune (Maya, Montclar...), match: ['moncler.*(?:doudoune|maya|montclar|jacket|veste|piumino)', '(?:doudoune|piumino|veste|jacket).*moncler'], resale: 550}
       - {key: canada_goose, name: Canada Goose parka, match: ['canada goose'], exclude: ['gilet', '\bvest\b', 'bonnet', 'beanie', 'gants?', 'gloves', 'polaire', 't ?shirt', 'sweat', 'pull', 'casquette', 'echarpe'], resale: 450}
       - {key: tnf_himalayan, name: TNF Himalayan / 700 Retro, match: ['himalayan'], exclude: ['nuptse'], resale: 160}
-      - {key: arc_gamma, name: Arc'teryx Gamma, match: ['arc ?teryx.*gamma'], resale: 180}
+      - {key: arc_gamma, name: Arc'teryx Gamma, match: ['arc ?teryx.*gamma'], resale: 180, exclude: ['pants?', 'pantalon\w*', 'hose', 'trousers', 'bonnet', 'cap\b']}
       - {key: salomon_veste, name: Salomon veste technique, match: ['salomon.*(?:veste|jacket|gore)'], resale: 80, generic: true}
 
   streetwear_designer:
@@ -114,7 +114,7 @@ niches:
       - '\b(?:junior|enfant|kids?|bambin[oa]|nin[oa]s?|kinder|bebe|patch|chaussettes?|socks?|calze)\b'
     components: [{name: badge, match: 'badge', share: 0.25}, {name: étiquettes, match: 'etiquettes?', share: 0.05}]
     alone: []
-    exclude: ['\benfant\b', '\bkids\b', '\bbadge seul\b', '\bpatch\b seul']
+    exclude: ['\b(?:maat|taille|gr|size|taglia|talla) (?:5[6-9]|[67]\d|8\d|9[0-8]|1[0-6]\d)\b', '\b\d{1,2} ?(?:ans|anni|years|jahre|jaar|mois)\b', '\benfant\b', '\bkids\b', '\bbadge seul\b', '\bpatch\b seul']
     red_flags: [badge Stone Island sans boutons, pas de photo étiquette CERTILOGO/QR, prix < 30% de la cote]
     vision_checklist: [badge et boutons (Stone Island), étiquettes intérieures et lavage, lentilles goggle (CP), coutures, délavage]
     ai_hints: "Stone Island - vérifier badge, boutons et étiquettes. Carhartt Detroit vintage (made in USA) vaut bien plus que les rééditions."
@@ -156,6 +156,7 @@ niches:
     authenticity_risk: very_high
     collectible: false
     model_guard:
+      - '\b(?:sinistr\w*|destr[oa]|izquierd\w*|derech\w*|links|rechts|left|right|gauche|droite?)\b'
       - '^(?:coque|etui|housse|protection|verre|cable|chargeur|bracelet|support)\b'
       - '\b(?:compatible|pour airpods|pour iphone|pour ipad|for airpods|for iphone)\b'
     components: [{name: boîtier de charge, match: 'boitier|etui de charge', share: 0.5}, {name: un écouteur, match: 'ecouteurs?|airpods? (?:gauche|droit)', share: 0.45}, {name: chargeur/câble, match: 'chargeur|cables?', share: 0.04}, {name: boîte, match: 'boite', share: 0.04}, {name: bracelet, match: 'bracelet', share: 0.06}]
@@ -243,7 +244,7 @@ niches:
       - {key: xbox_one_s, name: Xbox One S, match: ['xbox one s\b'], resale: 90, hardware: true}
       - {key: wiiu, name: Wii U, match: ['wii ?u\b'], resale: 90, hardware: true}
       - {key: psvita, name: PS Vita, match: ['ps ?vita'], resale: 140, hardware: true}
-      - {key: quest3, name: Meta Quest 3, match: ['quest 3\b'], exclude: ['3s'], resale: 360, new: 549, hardware: true}
+      - {key: quest3, name: Meta Quest 3, match: ['quest 3\b'], exclude: ['3 ?s\b', '3s'], resale: 360, new: 549, hardware: true}
 
   retro_gaming:
     feed_catalogs: [3025, 3026]
@@ -264,7 +265,7 @@ niches:
       - '\b(?:cartes?|cards?|tcg|holo|booster|reverse|\d{1,3}/\d{2,3})\b'
       - '^(?!.*(?:console|consola|konsole|pack|bundle|\+|avec|with|complete?|oled|lite|\bgo\b|\bgb\b|\bto\b|\btb\b)).*\b(?:manettes?|controllers?|joystick)\b'
     game_guard:   # a game title blocks the console models (hardware: true), not the game models
-      - '^(?!.*(?:console|consola|konsole|pack|bundle|\+|avec|with|\bcon\b|\bmit\b|\bxl\b|\bll\b|\bnew 2ds\b|edition limitee|limited edition)).*\b(?:jeux?|games?(?! ?boy)(?! ?cube)(?! ?gear)|juegos?|spiel|gioco|giochi|cartouches?|cartridges?|blister|scelle|sealed|pokemon|zelda|mario|kirby|metroid|fire emblem|animal crossing|donkey kong|luigi|yoshi|pikmin|sonic|smash|xenoblade|monster hunter|layton|bravely|dragon quest|final fantasy|kingdom hearts|castlevania|resident evil|street fighter|tetris|golden sun|advance wars|wario|star fox|f zero|earthbound|chrono|majora|ocarina|minish|pokemon \w+|lego \w+|fifa|pes|crash|spyro|rayman|harry potter|disney)\b'
+      - '^(?!.*(?:console|consola|konsole|pack|bundle|\+|avec|with|\bcon\b|\bmit\b|\bxl\b|\bll\b|\bnew 2ds\b|edition limitee|limited edition)).*\b(?:jeux?|games?(?! ?boy)(?! ?cube)(?! ?gear)|juegos?|spiel|gioco|giochi|cartouches?|cartridges?|blister|scelle|sealed|pokemon|zelda|mario|kirby|metroid|one piece|madden|nfl|nba|monster hunter|dragon ball|naruto|cover plates?|fire emblem|animal crossing|donkey kong|luigi|yoshi|pikmin|sonic|smash|xenoblade|monster hunter|layton|bravely|dragon quest|final fantasy|kingdom hearts|castlevania|resident evil|street fighter|tetris|golden sun|advance wars|wario|star fox|f zero|earthbound|chrono|majora|ocarina|minish|pokemon \w+|lego \w+|fifa|pes|crash|spyro|rayman|harry potter|disney)\b'
     components: [{name: manette, match: 'manettes?', share: 0.15}, {name: alimentation/câbles, match: 'alimentation|chargeur|cables?|peritel', share: 0.08}, {name: cache piles, match: 'cache piles?|clapet', share: 0.05}, {name: boîte/notice, match: 'boite|notice', share: 0.1}]
     alone: []
     allow: ['\bhs\b']
@@ -312,7 +313,7 @@ niches:
       - {key: tcg_bulk_lot, name: Lot de cartes Pokémon, match: ['lot.*cartes? pokemon|cartes? pokemon.*lot|classeur pokemon'], resale: 40, generic: true}
       - {key: tcg_wizards, name: Cartes Wizards 1999-2002, match: ['wizards|edition 1|shadowless|set de base|jungle|fossile|team rocket'], resale: 90, generic: true}
       - {key: tcg_etb, name: Coffret Dresseur d'Élite (ETB), match: ['coffret dresseur (?:d )?elite|\betb\b'], resale: 60, new: 55}
-      - {key: tcg_display, name: Display 36 boosters, match: ['display.*(?:36|booster)'], resale: 170, new: 160}
+      - {key: tcg_display, name: Display 36 boosters, match: ['display.*(?:36|booster)'], resale: 170, new: 160, exclude: ['altered', 'force of will', 'naruto', 'digimon', 'dragon ball', 'magic']}
       - {key: tcg_dracaufeu, name: Carte Dracaufeu, match: ['dracaufeu|charizard'], resale: 60, generic: true}
       - {key: onepiece_lot, name: Lot One Piece Card Game, match: ['one piece.*(?:card|carte)'], resale: 40, generic: true}
 
@@ -399,8 +400,8 @@ niches:
     red_flags: [nombre de déclenchements non indiqué, capteur poussiéreux, écran rayé, pas de chargeur]
     vision_checklist: [écran arrière, objectif et bague, capteur, griffes et coins, accessoires]
     models:
-      - {key: x100vi, name: Fujifilm X100VI, match: ['x100 ?vi\b'], resale: 1550, new: 1799}
-      - {key: x100v, name: Fujifilm X100V, match: ['x100 ?v\b'], resale: 1250}
+      - {key: x100vi, name: Fujifilm X100VI, match: ['x100 ?vi\b'], resale: 1550, new: 1799, exclude: ['\brx', 'sony']}
+      - {key: x100v, name: Fujifilm X100V, match: ['x100 ?v\b'], resale: 1250, exclude: ['\brx', 'sony']}
       - {key: x100f, name: Fujifilm X100F, match: ['x100 ?f\b'], resale: 750}
       - {key: ricoh_gr3, name: Ricoh GR III / IIIx, match: ['ricoh gr ?(?:iii|3)'], resale: 900, new: 1099}
       - {key: g7x, name: Canon G7X (II/III), match: ['g7 ?x'], resale: 450, new: 799}
@@ -586,7 +587,7 @@ niches:
       - {key: tm6, name: Thermomix TM6, match: ['tm ?6\b'], exclude: ['livre', 'recettes?', 'buch', 'libro', 'book'], resale: 900}
       - {key: tm5, name: Thermomix TM5, match: ['tm ?5\b'], exclude: ['livre', 'recettes?', 'buch', 'libro', 'book', 'mixtopf'], resale: 450}
       - {key: le_creuset, name: Cocotte Le Creuset, match: ['le creuset'], resale: 90, new: 299, generic: true}
-      - {key: kitchenaid, name: KitchenAid Artisan, match: ['kitchen ?aid'], exclude: ['bouilloire', 'kettle', 'toaster', 'grille pain', 'blender', 'mixeur', 'mixer plongeant', '2 in 1', 'hand ?mixer', 'moulin'], resale: 260, new: 599}
+      - {key: kitchenaid, name: KitchenAid Artisan, match: ['kitchen ?aid.*(?:artisan|patissier|sur socle|stand ?mixer|5 ?ksm ?1[2-9]|impastatrice|planetaria|kuchenmaschine|petrin|amasadora)', '(?:robot patissier|stand ?mixer|impastatrice|planetaria|kuchenmaschine).*kitchen ?aid'], exclude: ['extracteur', 'juicer', 'accessoire', 'bouilloire', 'kettle', 'toaster', 'grille pain', 'blender', 'mixeur', 'mixer plongeant', '2 in 1', 'hand ?mixer', 'moulin'], resale: 260, new: 599}
 
   luxury:
     vinted_verification: authenticity
@@ -611,13 +612,13 @@ niches:
     models:
       # Bag models: a pouch, wallet, belt, shoe or garment of the same line is not the bag (LV Neverfull pochette,
       # Gucci Marmont belt, Prada Re-Edition sneakers...).
-      - {key: lv_speedy, name: Louis Vuitton Speedy, match: ['speedy'], resale: 550, new: 1650, exclude: &not_bag ['pochette|pouch|clutch|interna|interne|insert|organi[sz]er|wallet|portefeuille|portafoglio|cartera|geldborse|porte ?monnaie|porte ?cles?|portachiavi|key ?(?:holder|ring|chain)|keychain|charm|bijou de sac|ceinture|\bbelt|cintura|gurtel|cinturon|chaussures?|shoes?|sneakers?|baskets?|slippers?|mules?|escarpins?|decollete|loafers?|mocassins?|sandal\w*|boots?|bottes|bottines|lunettes|sunglasses|occhiali|foulard|scarf|sciarpa|sangle seule|strap only|dust ?bag seul|boite seule|empty box|cadenas|\block\b|card ?holder|porte ?cartes?|portacarte|bracelet|collier|necklace|halskette|kette|collana|collar|anhanger|pendentif|pendant|ohrringe|earrings|boucles d oreilles|orecchini|bague|\bring\b|parfum|perfume|t ?shirt|\btee\b|pull|sweat|hoodie|veste|jacket|casquette|\bcap\b|chapeau|bonnet|pantalon|jupe|robe|toiletry|trousse']}
+      - {key: lv_speedy, name: Louis Vuitton Speedy, match: ['speedy'], resale: 550, new: 1650, exclude: &not_bag ['pochette|pouch|clutch|interna|interne|insert|organi[sz]er|wallet|portefeuille|portafogl\w*|cartera|geldborse|porte ?monnaie|porte ?cles?|portachiavi|key ?(?:holder|ring|chain)|keychain|charm|bijou de sac|ceinture|\bbelt|cintura|gurtel|cinturon|chaussures?|shoes?|sneakers?|baskets?|slippers?|mules?|escarpins?|decollete|loafers?|mocassins?|sandal\w*|boots?|bottes|bottines|lunettes|sunglasses|occhiali|foulard|scarf|sciarpa|sangle seule|strap only|dust ?bag seul|boite seule|empty box|cadenas|\block\b|card ?holder|porte ?cartes?|portacarte|bracelet|collier|necklace|halskette|kette|collana|collar|anhanger|pendentif|pendant|ohrringe|earrings|boucles d oreilles|orecchini|bague|\bring\b|parfum|perfume|t ?shirt|\btee\b|pull|sweat|hoodie|veste|jacket|casquette|\bcap\b|chapeau|bonnet|pantalon|jupe|robe|toiletry|trousse']}
       - {key: lv_neverfull, name: Louis Vuitton Neverfull, match: ['neverfull'], resale: 900, new: 2100, exclude: *not_bag}
       - {key: lv_neverfull_pochette, name: LV pochette de Neverfull, match: ['neverfull.*(?:pochette|clutch|pouch|interna)|(?:pochette|clutch|pouch|interna).*neverfull'], resale: 260}
       - {key: gucci_belt, name: Ceinture Gucci (GG / Marmont), match: ['gucci.*(?:ceinture|belt|cintura|gurtel|cinturon)|(?:ceinture|belt|cintura|gurtel|cinturon).*gucci'], resale: 220, new: 450}
       - {key: lv_pochette, name: LV Pochette Accessoires/Métis, match: ['louis vuitton.*pochette|pochette (?:metis|accessoires)'], resale: 600, new: 1300, generic: true}
-      - {key: hermes_carre, name: Carré Hermès 90, match: ['(?:carre|foulard).*hermes|hermes.*(?:carre|foulard)'], resale: 230, new: 520, exclude: ['livre|book|libro|buch|catalogue|magazine|cadre|frame|poster|affiche|coussin|cushion|housse']}
-      - {key: hermes_belt, name: Ceinture Hermès H, match: ['ceinture.*hermes|hermes.*ceinture'], resale: 450, new: 950}
+      - {key: hermes_carre, name: Carré Hermès 90, match: ['(?:carre|foulard).*hermes|hermes.*(?:carre|foulard)'], resale: 230, new: 520, exclude: ['\bpetit\b', 'gavroche', '\b(?:42|45|50) ?(?:x|cm)', 'livre|book|libro|buch|catalogue|magazine|cadre|frame|poster|affiche|coussin|cushion|housse']}
+      - {key: hermes_belt, name: Ceinture Hermès H, match: ['ceinture.*hermes|hermes.*ceinture'], resale: 450, new: 950, exclude: ['^boucle', 'boucle (?:de|h\b|seule)', 'fibbia', 'schnalle', 'buckle only']}
       - {key: longchamp_pliage, name: Longchamp Le Pliage, match: ['pliage'], resale: 60, new: 145}
       - {key: lv_alma, name: Louis Vuitton Alma, match: ['\balma\b'], resale: 650, new: 1850, exclude: *not_bag}
       - {key: lv_keepall, name: Louis Vuitton Keepall, match: ['keepall'], resale: 750, new: 2300, exclude: *not_bag}
