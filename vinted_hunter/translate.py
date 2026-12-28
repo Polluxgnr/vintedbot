@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 
 import httpx
 
@@ -18,13 +19,13 @@ MYMEMORY = "https://api.mymemory.translated.net/get"
 class FreeTranslator:
     def __init__(self) -> None:
         self._http = httpx.AsyncClient(timeout=12)
-        self._exhausted = False
+        self._resume_at = 0.0
 
     async def close(self) -> None:
         await self._http.aclose()
 
     async def _one(self, text: str, lang: str) -> str | None:
-        if not text.strip() or self._exhausted:
+        if not text.strip() or time.monotonic() < self._resume_at:
             return None
         try:
             r = await self._http.get(MYMEMORY, params={"q": text[:480], "langpair": f"{lang}|fr"})
@@ -33,8 +34,8 @@ class FreeTranslator:
             log.debug("MyMemory failed: %s", exc)
             return None
         if data.get("quotaFinished"):
-            self._exhausted = True
-            log.warning("MyMemory daily quota reached: translations paused until tomorrow")
+            self._resume_at = time.monotonic() + 12 * 3600
+            log.warning("MyMemory daily quota reached: translations paused for 12 h")
             return None
         out = (data.get("responseData") or {}).get("translatedText")
         if not out or "MYMEMORY WARNING" in out:
