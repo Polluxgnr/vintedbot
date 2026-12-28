@@ -250,6 +250,10 @@ class Valuation(BaseModel):
     days_to_sell: float | None = None  # median days a listing of this model stays on sale before selling
     sell_through: float | None = None  # share of tracked listings that sold
     trend_pct: float | None = None     # last 7 days vs last 30 days, asking prices of this model
+    dist: list[float] = Field(default_factory=list)   # 5 %..95 % quantiles of what this item sold for
+    dist_n: int = 0                    # real sales behind it
+    crowd: float | None = None           # share of this model's listings (new vs new, used vs used) at this price or less
+    resale_chance: float | None = None   # share of past sales that would have made this purchase profitable
     learned_n: int = 0                 # observations behind the learned reference price
 
 
@@ -300,6 +304,8 @@ class SearchSpec(BaseModel):
     colors: list[str] = Field(default_factory=list)     # keys of criteria.COLORS
     kind: str | None = None                             # "book"
     isbn: str | None = None
+    gender: str | None = None                           # homme | femme | enfant (Vinted section)
+    prefer: list[str] = Field(default_factory=list)     # details sellers often omit: flagged when absent
 
     def describe(self) -> str:
         parts = [f"« {self.query} »" if self.query else "niche"]
@@ -316,7 +322,9 @@ class SearchSpec(BaseModel):
         if self.colors:
             from .criteria import color_label
             parts.append(color_label(self.colors))
-        parts += self.labels
+        parts += self.prefer + self.labels
+        if self.gender:
+            parts.append(self.gender)
         if self.goal == "personal":
             parts.append("pour moi")
         if self.goal == "resell" and self.min_profit:

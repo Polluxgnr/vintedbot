@@ -11,6 +11,7 @@ import math
 from .config import RuntimeSettings
 from .criteria import mismatch
 from .inspection import apply_inspection, assess_seller, inspect_listing
+from .market import chance_above
 from .models import AIVerdict, Condition, Deal, Finding, Inspection, Listing, Recommendation, SearchSpec, SellerCheck, Valuation
 from .niches import Niche, normalize
 
@@ -89,7 +90,8 @@ def score_parts(listing: Listing, valuation: Valuation, profit_eur: float | None
     p: dict[str, float] = {
         "profit": 38 * (1 - math.exp(-max(profit_eur, 0) / max(target_profit, 1))),
         "marge": 22 * min(1.0, max(margin, 0) / 100),
-        "confiance cote": 15 * valuation.confidence,
+        "confiance cote": 8 * valuation.confidence,
+        "chance de revente": 14 * ((valuation.resale_chance if valuation.resale_chance is not None else 0.5) - 0.5),
         "vendeur": 10 * seller.score,
     }
     if listing.age_minutes is not None:
@@ -158,6 +160,7 @@ def build_deal(listing: Listing, valuation: Valuation, niche: Niche | None, rs: 
     insp = inspect_listing(listing, niche)
     if (reason := ai_scam_reason(verdict)) and reason not in insp.scams:
         insp.findings.append(Finding(kind="scam", label=reason))
+    raw_value = valuation.fair_value
     valuation = adjust_valuation(listing, valuation, niche, insp, verdict)
     cost = landed_cost(listing, niche, rs)
     profit_eur = margin = None
@@ -165,6 +168,8 @@ def build_deal(listing: Listing, valuation: Valuation, niche: Niche | None, rs: 
         fee = (niche.resale_fee_pct if niche else 0.0) / 100
         profit_eur = round(valuation.fair_value * (1 - fee) - cost, 2)
         margin = round(profit_eur / cost * 100, 1)
+    chance = chance_above([q * (valuation.fair_value or 0) / raw_value for q in valuation.dist], cost) if raw_value else None
+    valuation = valuation.model_copy(update={"resale_chance": chance})
     seller = assess_seller(listing, insp, valuation)
     flags = flags_for(listing, valuation, niche, insp, verdict)
     target = (spec and spec.min_profit) or (niche and niche.min_profit) or rs.min_profit_eur
@@ -185,6 +190,7 @@ def reference_of(deal: Deal, niche: Niche | None):
     return next((m for m in niche.models if m.key == key.split(":", 1)[1]), None)
 
 
+MAX_CROWD = 0.10
 AI_PENDING = "pas encore confirmé par l'IA"
 
 
@@ -218,6 +224,10 @@ def gate_fails(deal: Deal, niche: Niche | None, rs: RuntimeSettings, spec: Searc
         fails.append(f"profit {deal.profit or 0:.0f} € < {min_profit:.0f} €")
     if (deal.margin_pct or 0) < rs.min_margin_pct:
         fails.append(f"marge {deal.margin_pct or 0:.0f} % < {rs.min_margin_pct:.0f} %")
+    if v.crowd is not None and v.crowd > MAX_CROWD:
+        fails.append(f"{v.crowd * 100:.0f} % des annonces de ce modèle sont à ce prix : prix courant ou contrefaçons")
+    if v.resale_chance is not None and v.resale_chance < rs.min_chance:
+        fails.append(f"seulement {v.resale_chance * 100:.0f} % des ventes passées auraient été rentables")
     if v.confidence < rs.min_confidence:
         fails.append(f"confiance {v.confidence * 100:.0f} % < {rs.min_confidence * 100:.0f} %")
     sc, insp = deal.seller_check, deal.inspection

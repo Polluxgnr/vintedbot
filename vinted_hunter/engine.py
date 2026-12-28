@@ -31,7 +31,7 @@ from .inspection import inspect_listing
 from .market import estimate, robust_center
 from .models import AIVerdict, Condition, Deal, Listing, MarketCheck, SearchSpec, WardrobeCheck
 from .niches import STOPWORDS, Niche, NicheCatalog, RefModel, normalize, signature_key
-from .scoring import AI_PENDING, build_deal, gate_fails, is_alert_worthy, radar_worthy, reference_of, reject_reason
+from .scoring import AI_PENDING, NEW_CONDITIONS, build_deal, gate_fails, is_alert_worthy, radar_worthy, reference_of, reject_reason
 from .lang import detect
 from .translate import FreeTranslator
 from .vinted.client import VintedClient, VintedUnavailable
@@ -67,6 +67,7 @@ class Hunter:
         self._near_miss: dict[int, tuple[int, int]] = {}   # listing -> (chat, watch) to re-alert on price drops
         self._last_tracker = 0.0
         self._block_saved: dict = {}
+        self._market_cache: dict[str, tuple[float, list, dict | None]] = {}
         self._block_saved_at = -1e9
         self._yield: dict[int, float] = {}                 # watch -> recent good-deal yield (EWMA)
         self._last_cleanup = 0.0
@@ -111,13 +112,28 @@ class Hunter:
         return listing.model_copy(update={"niche_id": niche.id if niche else None,
                                           "model_key": listing.model_key or signature_key(listing.title, listing.brand)})
 
+    async def _market(self, key: str | None) -> tuple[list[tuple[int, float, Condition]], dict | None]:
+        """Price history and sales of a model, kept 30 min: a search page asks for the same model dozens of times."""
+        if not key:
+            return [], None
+        hit = self._market_cache.get(key)
+        if hit and time.monotonic() - hit[0] < 1800:
+            return hit[1], hit[2]
+        history = await self.db.price_history(key)
+        sales = None if key.startswith("sig:") else await self.db.sales(key)
+        if len(self._market_cache) > 2000:
+            self._market_cache.clear()
+        self._market_cache[key] = (time.monotonic(), history, sales)
+        return history, sales
+
     async def _value(self, listing: Listing, niche: Niche | None, rs: RuntimeSettings, spec: SearchSpec | None,
                      verdict: AIVerdict | None, pool: Pool | None = None) -> Deal:
         ref = None
         if niche and listing.model_key and listing.model_key.startswith(f"{niche.id}:"):
             key = listing.model_key.split(":", 1)[1]
             ref = next((m for m in niche.models if m.key == key), None)
-        comps = await self.db.comparables(listing.model_key, exclude_id=listing.id) if listing.model_key else []
+        history, sales = await self._market(listing.model_key)
+        comps = [(p, c) for i, p, c in history if i != listing.id]
         guarded = niche is not None and any(re.search(g, normalize(listing.title)) for g in niche.model_guard)
         if len(comps) < 4 and not ref and pool and not guarded and pool[0] <= set(normalize(listing.title).split()):
             pool_median = statistics.median(p for p, _ in pool[1])
@@ -131,21 +147,17 @@ class Hunter:
             ai_estimate = min(max(ai_estimate, ref.resale * 0.4), ref.resale * 1.6)
         ai_weight = {2: 0.35, 3: 0.5, 4: 0.8, 5: 0.9}.get(verdict.tier if verdict else 0, 0.35)
         new_price = (ref.new if ref else None) or (verdict.new_price if verdict else None)
-        sales = await self.db.sales(listing.model_key) if listing.model_key and not listing.model_key.startswith("sig:") \
-            else None
         reference = ref.resale if ref else None
         learned = await self.db.model_stats(listing.model_key) if ref else None
-        if learned and reference:
-            # The database learns: the seed price fades out as real observations accumulate. Guardrails keep a
-            # polluted category (fakes, single earbuds...) from dragging a model to an absurd price.
-            fake_prone = niche is not None and niche.authenticity_risk in ("high", "very_high")
-            value = learned["upper_calibrated"] if fake_prone and learned.get("upper_calibrated") else learned["calibrated"]
-            value = min(max(value, reference * 0.6), reference * 1.5)
-            w = min(0.85, learned["n"] / 80)
-            reference = round(reference * (1 - w) + value * w, 2)
         valuation = estimate(listing.condition, reference=reference, comps=comps,
                              ai_estimate=ai_estimate, ai_weight=ai_weight, new_price=new_price,
                              sold=sales["prices"] if sales else None)
+        # A real bargain is rare. New Balance 9060 "new" at 45-65 € in every size are a counterfeit flood, not deals.
+        is_new = listing.condition in NEW_CONDITIONS
+        peers = [p / c.value_factor for i, p, c in history if i != listing.id and (c in NEW_CONDITIONS) == is_new]
+        if len(peers) >= 20:
+            mine = listing.price / listing.condition.value_factor * 1.02
+            valuation = valuation.model_copy(update={"crowd": round(sum(p <= mine for p in peers) / len(peers), 2)})
         if sales:
             valuation = valuation.model_copy(update={"sold_count": sales["sold"], "days_to_sell": sales["median_days"],
                                                      "sell_through": sales["sell_through"]})
@@ -779,12 +791,15 @@ class Hunter:
         floor = max((niche and niche.min_profit) or 0, rs.min_profit_eur)
         waiting = {d.listing.id for d in deals if not d.listing.details_loaded and (d.profit or 0) >= floor}
         hits = verified = 0
+        muted = await self.db.muted(chat_id)
         for d in deals:
             if d.listing.id in known:
                 d.flags.append("baisse_prix")
             unknown = d.listing.model_key is None or d.listing.model_key.startswith("sig:")
             if watch["kind"] == "niche" and unknown and not (d.verdict and d.verdict.tier >= 2 and d.verdict.relevant):
                 continue   # niche feeds drift (cardigans in "outdoor", games in "consoles"): no model, no alert
+            if d.listing.model_key in muted:
+                continue
             if d.listing.id not in known and await self.db.was_alerted(d.listing.id, chat_id):
                 continue                                   # a price drop on an already alerted item is news
             if rs.alert_mode == "pepites":
@@ -897,7 +912,9 @@ class Hunter:
 
     async def _health(self, status: Status) -> None:
         """Persist the pause (a restart must respect it) and tell the user once when the bot goes blind or recovers."""
-        if (state := self.vinted.block_state()) != self._block_saved and time.monotonic() - self._block_saved_at > 60:
+        state = self.vinted.block_state()
+        changed = {k: v for k, v in state.items() if k != "last_ok"} != {k: v for k, v in self._block_saved.items() if k != "last_ok"}
+        if changed and time.monotonic() - self._block_saved_at > 60:
             self._block_saved, self._block_saved_at = state, time.monotonic()
             await self.db.kv_set("vinted_block", json.dumps(state))
         since = self.vinted.blocked_since
@@ -944,7 +961,12 @@ class Hunter:
             await self._maybe_track(notify)
             ran_watch = False
             try:
-                for w in await self.db.watches(active_only=True):
+                watches = await self.db.watches(active_only=True)
+                # The user's own alerts first, then the niches waiting longest, sooner when they have been paying off.
+                now = time.monotonic()
+                watches.sort(key=lambda w: (w["kind"] == "niche", -(now - self._last_run.get(w["id"], now - 86400))
+                                            * min(2.0, max(0.5, self._yield.get(w["id"], 1.0)))))
+                for w in watches:
                     if self._interactive:
                         break
                     if time.monotonic() - self._last_run.get(w["id"], -1e9) < self._interval(w["id"]):

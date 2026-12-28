@@ -32,6 +32,9 @@ _HEADERS = {
 }
 
 
+MIN_PACE = 30          # requests per hour right after repeated refusals
+
+
 def _relevant(query: str, listings: list[Listing]) -> bool:
     """At least 1 result in 5 shares a word of the query: otherwise Vinted answered something else."""
     words = {w for w in re.findall(r"[a-z0-9]{3,}", query.lower())}
@@ -58,7 +61,9 @@ class VintedClient:
         self._failures = 0
         self._open_until = 0.0
         self.requests_made = 0
-        self.max_per_hour = max_per_hour
+        self.cap = max_per_hour                   # never above this
+        self.max_per_hour = max_per_hour          # current pace: halved by a refusal, back up slowly while all is well
+        self._pace_at = time.monotonic()
         self._window: deque[float] = deque()      # request timestamps of the last hour
         self._strikes = 0                         # consecutive 429/403 blocks (decay after 6 h clean)
         self._last_block = 0.0
@@ -103,6 +108,7 @@ class VintedClient:
         """Vinted refuses: stop everything at once. Insisting is exactly what gets an address banned."""
         challenge = resp.headers.get("cf-mitigated") == "challenge" or resp.status_code == 403
         self._strikes += 1
+        self.max_per_hour, self._pace_at = max(MIN_PACE, self.max_per_hour // 2), time.monotonic()
         pause = (6 * 3600 if self._strikes == 1 else 24 * 3600) if challenge \
             else min(6 * 3600, 600 * 2 ** (self._strikes - 1))
         self.pause(pause, "vérification anti-robot" if challenge else "trop de requêtes")
@@ -127,13 +133,14 @@ class VintedClient:
 
     def block_state(self) -> dict:
         return {"until": time.time() + self.cooldown_remaining if self.circuit_open else 0, "strikes": self._strikes,
-                "since": self.blocked_since, "reason": self.block_reason, "last_ok": self.last_ok}
+                "since": self.blocked_since, "reason": self.block_reason, "last_ok": self.last_ok, "pace": self.max_per_hour}
 
     def restore_block(self, state: dict) -> None:
         """A restart must not send a request Vinted just refused."""
         self._strikes = int(state.get("strikes") or 0)
         self.last_ok, self.blocked_since = state.get("last_ok"), state.get("since")
         self.block_reason = state.get("reason")
+        self.max_per_hour = min(self.cap, int(state.get("pace") or self.cap))
         if (left := (state.get("until") or 0) - time.time()) > 0:
             self._last_block = time.monotonic()
             self._open_until = time.monotonic() + left
@@ -192,6 +199,9 @@ class VintedClient:
             self._failures = 0
             if self._strikes and time.monotonic() - self._last_block > 6 * 3600:
                 self._strikes = 0
+            if self.max_per_hour < self.cap and time.monotonic() - self._pace_at > 3600:
+                self.max_per_hour = min(self.cap, self.max_per_hour + 10)
+                self._pace_at = time.monotonic()
             self.blocked_since = self.block_reason = None
             self.last_ok = time.time()
             return resp.json() if as_json else resp.text
