@@ -185,6 +185,9 @@ def reference_of(deal: Deal, niche: Niche | None):
     return next((m for m in niche.models if m.key == key.split(":", 1)[1]), None)
 
 
+AI_PENDING = "pas encore confirmé par l'IA"
+
+
 def gate_fails(deal: Deal, niche: Niche | None, rs: RuntimeSettings, spec: SearchSpec | None = None,
                *, require_market: bool = True) -> list[str]:
     """The "insane deals only" filter. Returns every reason a deal is NOT a pépite (empty list = pépite)."""
@@ -201,6 +204,8 @@ def gate_fails(deal: Deal, niche: Niche | None, rs: RuntimeSettings, spec: Searc
     if major and not (spec and spec.goal == "personal"):
         # A broken / locked / "sold as is" item is a repair gamble, never a pépite.
         fails.append(f"défaut majeur : {major[0]}")
+    if rs.require_ai and not (vr and vr.tier >= 2):
+        fails.append(AI_PENDING)
     if not v.fair_value:
         return fails + ["cote inconnue"]
     discount = (1 - l.price / v.fair_value) * 100
@@ -304,15 +309,6 @@ def radar_worthy(deal: Deal) -> bool:
 
 
 def is_alert_worthy(deal: Deal, rs: RuntimeSettings, niche: Niche | None, spec: SearchSpec | None = None) -> bool:
-    if spec and spec.goal == "personal":
-        # Shopping for yourself: every listing that fits the criteria and the budget, from a safe seller.
-        if mismatch(deal.listing, spec) or (deal.inspection and deal.inspection.scams):
-            return False
-        if deal.seller_check and deal.seller_check.level == "risque":
-            return False
-        if deal.verdict and not deal.verdict.relevant:
-            return False
-        return deal.valuation.fair_value is None or deal.listing.price <= deal.valuation.fair_value * 1.1
     if rs.alert_mode == "pepites":
         return not gate_fails(deal, niche, rs, spec)
     min_profit = (spec and spec.min_profit) or (niche and niche.min_profit) or rs.min_profit_eur

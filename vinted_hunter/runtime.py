@@ -77,5 +77,6 @@ async def build_services(settings: Settings | None = None) -> Services:
                           s.vinted_max_requests_per_hour)
     llm = LLM(s.openrouter_api_key, fallbacks=s.fallback_models, spend_today=db.ai_spend_today,
               record_usage=db.record_ai_usage)
+    db.ai_available = llm.enabled
     hunter = Hunter(s, db, vinted, AICascade(llm, s), niches)
     return Services(s, db, vinted, llm, hunter, niches)

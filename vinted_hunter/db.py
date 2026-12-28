@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS deals (
     alerted_at TEXT, buy_price REAL, sell_price REAL, closed_at TEXT
 );
 
+-- What each watch has already decided on. Global "known" listings are not enough: the harvester or another
+-- niche may see a listing first, and the watch would never evaluate it.
+CREATE TABLE IF NOT EXISTS watch_seen (
+    watch_id INTEGER NOT NULL, listing_id INTEGER NOT NULL, price REAL, seen_at TEXT,
+    PRIMARY KEY (watch_id, listing_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT, niche_id TEXT, spec TEXT,
@@ -99,6 +106,8 @@ class Database:
         self._conn: aiosqlite.Connection | None = None
         self._stats_cache: dict[str, dict | None] = {}
 
+    ai_available = True        # False without an API key: pépites then can't wait for an AI confirmation
+
     async def connect(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
@@ -115,6 +124,10 @@ class Database:
                           ("verified", "INTEGER DEFAULT 0")):
             if col not in radar_cols:
                 await self._conn.execute(f"ALTER TABLE radar ADD COLUMN {col} {decl}")
+        deal_cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(deals)")).fetchall()}
+        if "sent_at" not in deal_cols:
+            await self._conn.execute("ALTER TABLE deals ADD COLUMN sent_at TEXT")
+            await self._conn.execute("UPDATE deals SET sent_at=alerted_at")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -162,7 +175,10 @@ class Database:
                    ON CONFLICT(id) DO UPDATE SET price=excluded.price, last_seen=excluded.last_seen,
                        model_key=COALESCE(excluded.model_key, listings.model_key),
                        niche_id=COALESCE(excluded.niche_id, listings.niche_id),
-                       data=COALESCE(excluded.data, listings.data)""",
+                       -- a bare search result must not erase the description, photos and seller read on the item page
+                       data=CASE WHEN excluded.data IS NULL OR (json_extract(excluded.data, '$.details_loaded')=0
+                                      AND json_extract(listings.data, '$.details_loaded')=1)
+                                 THEN listings.data ELSE excluded.data END""",
                 (l.id, l.niche_id, l.model_key, l.title, l.price, l.brand, int(l.condition), l.url,
                  l.photos[0] if l.photos else None, l.seller.id,
                  None if (l.model_key or "sig:").startswith("sig:") else l.model_dump_json(), now, now),
@@ -382,6 +398,31 @@ class Database:
             or await self._one("SELECT data FROM radar WHERE listing_id=?", (listing_id,))
         return Deal.model_validate_json(row["data"]) if row else None
 
+    async def mark_sent(self, listing_id: int, chat_id: int) -> None:
+        await self.conn.execute("UPDATE deals SET sent_at=? WHERE listing_id=? AND chat_id=?", (_now(), listing_id, chat_id))
+        await self.conn.commit()
+
+    async def unsent(self, hours: int = 24, limit: int = 10) -> list[tuple[int, Deal]]:
+        """Alerts not delivered yet (quiet hours, pause, Telegram down). Older ones are surely sold."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        rows = await self._all("SELECT chat_id, data FROM deals WHERE sent_at IS NULL AND watch_id IS NOT NULL "
+                               "AND status='alerted' AND alerted_at>=? ORDER BY alerted_at LIMIT ?", (since, limit))
+        return [(r["chat_id"], Deal.model_validate_json(r["data"])) for r in rows]
+
+    # ------------------------------------------------------------ watch memory
+    async def watch_seen(self, watch_id: int, ids: list[int]) -> dict[int, float]:
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = await self._all(f"SELECT listing_id, price FROM watch_seen WHERE watch_id=? AND listing_id IN ({marks})",
+                               (watch_id, *ids))
+        return {r["listing_id"]: r["price"] for r in rows}
+
+    async def mark_watch_seen(self, watch_id: int, items: list[tuple[int, float]]) -> None:
+        await self.conn.executemany("INSERT OR REPLACE INTO watch_seen VALUES (?,?,?,?)",
+                                    [(watch_id, i, p, _now()) for i, p in items])
+        await self.conn.commit()
+
     # ---------------------------------------------------------------- radar
     async def save_radar(self, deals: list[Deal]) -> None:
         now = _now()
@@ -460,7 +501,7 @@ class Database:
         """Retention: keep the database fast. Sales history (tracking) is kept; raw noise is not."""
         cut = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()  # noqa: E731
         out = {}
-        for table, col, days in (("price_obs", "observed_at", 120), ("radar", "seen_at", 14),
+        for table, col, days in (("price_obs", "observed_at", 120), ("radar", "seen_at", 14), ("watch_seen", "seen_at", 45),
                                  ("verdicts", "updated_at", 30)):
             cur = await self.conn.execute(f"DELETE FROM {table} WHERE {col} < ?", (cut(days),))
             out[table] = cur.rowcount
@@ -468,7 +509,12 @@ class Database:
             "DELETE FROM listings WHERE last_seen < ? AND id NOT IN (SELECT listing_id FROM tracking) "
             "AND id NOT IN (SELECT listing_id FROM deals)", (cut(30),))
         out["listings"] = cur.rowcount
+        # Listings nobody could re-check in 60 days teach nothing about sales any more.
+        cur = await self.conn.execute("DELETE FROM tracking WHERE status='active' AND last_checked < ? AND priority=0",
+                                      (cut(60),))
+        out["tracking"] = cur.rowcount
         await self.conn.commit()
+        await (await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")).fetchall()
         return out
 
     async def set_deal_status(self, listing_id: int, status: str, *, buy_price: float | None = None,
@@ -514,6 +560,13 @@ class Database:
         rows = await self._all(sql + " ORDER BY id", tuple(args))
         return [{**dict(r), "spec": SearchSpec.model_validate_json(r["spec"])} for r in rows]
 
+    async def update_watch(self, watch_id: int, name: str, spec: SearchSpec) -> None:
+        """New criteria: forget what the old ones rejected."""
+        await self.conn.execute("UPDATE watches SET name=?, niche_id=?, spec=? WHERE id=?",
+                                (name, spec.niche_id, spec.model_dump_json(), watch_id))
+        await self.conn.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
+        await self.conn.commit()
+
     async def niche_watch(self, chat_id: int, niche_id: str) -> dict | None:
         rows = [w for w in await self.watches(chat_id) if w["kind"] == "niche" and w["niche_id"] == niche_id]
         return rows[0] if rows else None
@@ -524,6 +577,7 @@ class Database:
 
     async def delete_watch(self, watch_id: int) -> None:
         await self.conn.execute("DELETE FROM watches WHERE id=?", (watch_id,))
+        await self.conn.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
         await self.conn.commit()
 
     async def touch_watch(self, watch_id: int, hits: int) -> None:
@@ -571,7 +625,9 @@ class Database:
 
     async def runtime_settings(self, chat_id: int) -> RuntimeSettings:
         raw = await self.kv_get(f"settings:{chat_id}")
-        return RuntimeSettings.model_validate_json(raw) if raw else RuntimeSettings()
+        rs = RuntimeSettings.model_validate_json(raw) if raw else RuntimeSettings()
+        rs.require_ai = rs.require_ai and self.ai_available
+        return rs
 
     async def save_runtime_settings(self, chat_id: int, rs: RuntimeSettings) -> None:
         await self.kv_set(f"settings:{chat_id}", rs.model_dump_json())

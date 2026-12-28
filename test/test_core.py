@@ -347,7 +347,6 @@ async def test_query_pool_only_for_matching_titles(tmp_path):
 
 # ---------------------------------------------------------------- pépites gate
 def _pepite_candidate(price=120, **kw):
-    from vinted_hunter.models import MarketCheck
     l = make("Nintendo Switch OLED complète", price, favourites=8, views=40, description="Testée, complète avec boîte",
              model_key="consoles:switch_oled", details_loaded=True, **kw)
     val = estimate(l.condition, reference=220, comps=[(215, Condition.VERY_GOOD)] * 20, new_price=349)
@@ -357,7 +356,7 @@ def _pepite_candidate(price=120, **kw):
 def test_pepite_requires_live_market_proof():
     from vinted_hunter.models import MarketCheck
     from vinted_hunter.scoring import gate_fails
-    rs, consoles = RuntimeSettings(quality_mode=False), CATALOG.get("consoles")
+    rs, consoles = RuntimeSettings(quality_mode=False, require_ai=False), CATALOG.get("consoles")
     deal = _pepite_candidate()
     assert gate_fails(deal, consoles, rs, require_market=False) == []
     assert "marché pas encore vérifié" in gate_fails(deal, consoles, rs)
