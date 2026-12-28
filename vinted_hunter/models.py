@@ -110,6 +110,9 @@ class Listing(BaseModel):
     description: str | None = None
     posted_at: datetime | None = None
     category_id: int | None = None
+    category: str | None = None        # Vinted's own category and colour, read on the item page
+    color: str | None = None
+    attrs: dict[str, str] = Field(default_factory=dict)   # Auteur, Titre, ISBN, Langue (books)
     # Filled by the engine
     niche_id: str | None = None
     model_key: str | None = None
@@ -265,6 +268,8 @@ class Deal(BaseModel):
     score_parts: dict[str, float] = Field(default_factory=dict)
     market_check: MarketCheck | None = None
     wardrobe: WardrobeCheck | None = None
+    alert_name: str | None = None      # personal alert that found it (its criteria, for the card)
+    unknowns: list[str] = Field(default_factory=list)   # criteria the seller did not state
     pepite: bool = False               # passed every gate of the "insane deals only" filter
     gate_fails: list[str] = Field(default_factory=list)
 
@@ -291,15 +296,26 @@ class SearchSpec(BaseModel):
     must: list[str] = Field(default_factory=list)       # regexes the listing must contain (logo graphique...)
     must_not: list[str] = Field(default_factory=list)   # regexes that disqualify it (rayé, motif...)
     labels: list[str] = Field(default_factory=list)     # human names of must/must_not, for display
+    require: list[str] = Field(default_factory=list)    # words every listing must have (brand, product, book title)
+    colors: list[str] = Field(default_factory=list)     # keys of criteria.COLORS
+    kind: str | None = None                             # "book"
+    isbn: str | None = None
 
     def describe(self) -> str:
         parts = [f"« {self.query} »" if self.query else "niche"]
+        if self.kind == "book":
+            parts.insert(0, "livre")
+        if self.price_min:
+            parts.append(f"≥ {self.price_min:g} €")
         if self.price_max:
-            parts.append(f"≤ {self.price_max:.0f} €")
+            parts.append(f"≤ {self.price_max:g} €")
         if self.conditions:
             parts.append("/".join(c.label for c in self.conditions))
-        if self.size_hint:
-            parts.append(f"taille {self.size_hint}")
+        if sizes := "/".join(self.sizes) or self.size_hint:
+            parts.append(f"taille {sizes}")
+        if self.colors:
+            from .criteria import color_label
+            parts.append(color_label(self.colors))
         parts += self.labels
         if self.goal == "personal":
             parts.append("pour moi")

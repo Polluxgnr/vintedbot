@@ -26,6 +26,9 @@ _REL_RE = re.compile(r"(une?|a|an|\d+)\s+(seconde|minute|min|heure|jour|semaine|
                      re.I)
 _UPLOAD_RE = re.compile(r'\\"code\\":\\"upload_date\\",\\"data\\":\{[^}]*?\\"value\\":\\"([^\\"]+)\\"')
 _LAST_SEEN_RE = re.compile(r'\\"key\\":\\"last-logged-in\\",\\"text\\":\\"([^\\"]+)\\"')
+_BOOK_ATTR_RE = re.compile(r'\\"code\\":\\"(author|book_title|isbn_nav|isbn|language_book)\\",\\"data\\":\{[^}]*?'
+                           r'\\"value\\":\\"([^\\"]+)\\"')
+_BOOK_LABELS = {"author": "Auteur", "book_title": "Titre", "isbn_nav": "ISBN", "isbn": "ISBN", "language_book": "Langue"}
 _STATUS_ATTR_RE = re.compile(r'\\"code\\":\\"status\\",\\"data\\":\{[^}]*?\\"value\\":\\"([^\\"]+)\\"')
 
 
@@ -49,6 +52,10 @@ _AVAIL_RE = re.compile(r'"availability"\s*:\s*"(?:https?://schema\.org/)?(\w+)"'
 _FLAG_RE = r'\\"{}\\":(true|false)'
 
 
+class PageChanged(ValueError):
+    """Vinted answered, but nothing could be read: the page format changed. Never report it as "no result"."""
+
+
 def item_status(page: str) -> tuple[str, float | None]:
     """'active' | 'reserved' | 'sold' from a public item page, plus its current price."""
     price = None
@@ -68,6 +75,8 @@ def item_status(page: str) -> tuple[str, float | None]:
         return "sold", price
     if flag("is_reserved"):
         return "reserved", price
+    if not avail and flag("can_buy") is None and price is None:
+        raise PageChanged("fiche illisible")           # never count an unreadable page as "still on sale"
     return "active", price
 
 
@@ -212,11 +221,17 @@ def merge_item_details(listing: Listing, payload: dict) -> Listing:
 # The catalog grid is server-rendered. Each item's overlay link carries a summary:
 #   title="Contax T2, Marque: contax, Taille: M, État: Bon état, 700.00 €, 735.70 €"
 _GRID_ITEM_RE = re.compile(r'data-testid="product-item-id-(\d+)"')
-_GRID_LINK_RE = re.compile(r'<a href="(/items/\d+[^"]*)"[^>]*--overlay-link" title="([^"]*)"')
+_GRID_LINK_RE = re.compile(r'<a href="(/items/\d+[^"]*)"[^>]*--overlay-link"')
+# The summary moves around when Vinted redesigns the card (link title, inner div title, image alt): take the first
+# attribute that ends with a price.
+_GRID_SUMMARY_RE = re.compile(r'\b(?:title|alt)="([^"]*€[^"]*)"')
 _GRID_IMG_RE = re.compile(r'<img src="([^"]+)"')
 _GRID_FAV_RE = re.compile(r'favourite-count-text">(\d+)<')
 _PRICE_RE = re.compile(r"(\d[\d\s \xa0]*(?:[.,]\d{1,2})?)\s*€")
-_FIELD_RE = re.compile(r", (marque|taille|état|etat|brand|size|condition) ?: ([^,]+)", re.I)
+_TAIL_PRICES_RE = re.compile(
+    r"(?:^|,)\s*(\d[\d\s \xa0]*(?:[.,]\d{1,2})?)\s*€(?:\s*,\s*(\d[\d\s \xa0]*(?:[.,]\d{1,2})?)\s*€)?[^,€\d]*$")
+_FIELD = r"(?:marque|taille|état|etat|brand|size|condition)"
+_FIELD_RE = re.compile(rf", ({_FIELD}) ?: (.+?)(?=, {_FIELD} ?:|,\s*\d[\d\s \xa0]*(?:[.,]\d{{1,2}})?\s*€|$)", re.I)
 _SELLER_ID_RE = re.compile(r'\\"seller_id\\":\\"?(\d+)')
 _PHOTO_RE = re.compile(r"https://images\d*\.vinted\.net/t/[^\"'\\\s]+/f800/[^\"'\\\s]+")
 _SELLER_RE = re.compile(
@@ -235,13 +250,13 @@ def _price_text(raw: str) -> float | None:
 def parse_grid_summary(summary: str) -> dict[str, Any]:
     """'Title, Marque: X, État: Y, 45.00 €, 47.95 €' -> fields. The title itself may contain commas."""
     summary = html.unescape(summary)
-    prices = [p for p in (_price_text(m) for m in _PRICE_RE.findall(summary)) if p is not None]
+    # Item price and price with buyer protection close the summary. A price quoted in the title
+    # ("PS5 neuve, facture 180€") must never be read as the asking price.
+    tail = _TAIL_PRICES_RE.search(summary)
+    prices = [p for p in (_price_text(m) for m in tail.groups() if m) if p is not None] if tail else []
     # Search pages write "Marque:", member pages "marque:" -> normalize the keys.
     fields = {k.lower().replace("é", "e"): v.strip() for k, v in _FIELD_RE.findall(summary)}
-    cut = len(summary)
-    for m in (_FIELD_RE.search(summary), _PRICE_RE.search(summary)):
-        if m:
-            cut = min(cut, m.start())
+    cut = min((m.start() for m in (_FIELD_RE.search(summary), tail) if m), default=len(summary))
     title = summary[:cut].rstrip(" ,")
     return {
         "title": title,
@@ -263,10 +278,10 @@ def parse_catalog_html(page: str, domain: str) -> list[Listing]:
             continue
         end = starts[idx + 1][0] if idx + 1 < len(starts) else pos + 20000
         block = page[pos:end]
-        link = _GRID_LINK_RE.search(block)
-        if not link:
+        link, summary = _GRID_LINK_RE.search(block), _GRID_SUMMARY_RE.search(block)
+        if not link or not summary:
             continue
-        info = parse_grid_summary(link.group(2))
+        info = parse_grid_summary(summary.group(1))
         if info["price"] is None or not info["title"]:
             continue
         seen.add(item_id)
@@ -285,6 +300,8 @@ def parse_catalog_html(page: str, domain: str) -> list[Listing]:
             favourites=int(fav.group(1)) if fav else 0,
             seller=Seller(id=0),
         ))
+    if not out and len({i for _, i in starts} or set(re.findall(r"/items/(\d+)", page))) >= 5:
+        raise PageChanged("catalogue illisible")
     return out
 
 
@@ -301,6 +318,13 @@ def parse_item_page(page: str, listing: Listing | None = None, domain: str = "ww
         for node in data if isinstance(data, list) else [data]:
             if isinstance(node, dict) and node.get("@type") == "Product":
                 product = node
+    # Sellers write the description: a forged "feedback_count" in it must not pass for Vinted's own data.
+    data_page = _LD_JSON_RE.sub("", page)
+    if (price := _money((product.get("offers") or {}).get("price"))) is not None:
+        update["price"] = price
+    for field in ("category", "color"):
+        if isinstance(product.get(field), str) and product[field].strip():
+            update[field] = product[field].strip()
     if product.get("description"):
         update["description"] = str(product["description"]).strip()
     elif m := _RSC_DESC_RE.search(page):
@@ -309,6 +333,9 @@ def parse_item_page(page: str, listing: Listing | None = None, domain: str = "ww
         metas = {k: html.unescape(v) for k, v in _META_RE.findall(page)}
         if desc := metas.get("og:description") or metas.get("description"):
             update["description"] = desc.strip()
+
+    if book := {_BOOK_LABELS[k]: val for k, val in _BOOK_ATTR_RE.findall(data_page)}:
+        update["attrs"] = book
 
     photos = list(dict.fromkeys(_PHOTO_RE.findall(page)))
     image = product.get("image")
@@ -319,10 +346,10 @@ def parse_item_page(page: str, listing: Listing | None = None, domain: str = "ww
     if photos:
         update["photos"] = photos[:10]
 
-    if m := _SELLER_RE.search(page):
+    if m := _SELLER_RE.search(data_page):
         reviews = int(m.group(2))
         seen = _LAST_SEEN_RE.search(page)
-        sid = _SELLER_ID_RE.search(page)
+        sid = _SELLER_ID_RE.search(data_page)
         seller_id = int(sid.group(1)) if sid else (listing.seller.id if listing else 0)
         update["seller"] = Seller(id=seller_id, login=m.group(4),
                                   business=m.group(1) == "true", reviews=reviews,

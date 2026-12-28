@@ -2,7 +2,8 @@
 
 Design goals: be a *polite* client - the IP it runs from is the owner's home connection, the same one
 they buy from. One shared session, a global minimum interval between requests, a hard hourly request
-cap, and on the FIRST 429/403 the client stops (no retry) and pauses 10 min, doubling on repeat blocks.
+cap, and on the FIRST 429/403 the client stops (no retry). Pauses: 10 min doubling up to 6 h for a rate limit,
+6 h then 24 h for an anti-bot challenge. The pause survives a restart (see block_state/restore_block).
 No proxy rotation or anti-bot evasion: if Vinted pushes back, we slow down.
 """
 
@@ -19,7 +20,7 @@ from typing import Any
 import httpx
 
 from ..models import Listing, SearchSpec
-from .parser import item_id_from_url, item_status, parse_catalog_html, parse_item_page
+from .parser import PageChanged, item_id_from_url, item_status, parse_catalog_html, parse_item_page
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,9 @@ class VintedClient:
         self._window: deque[float] = deque()      # request timestamps of the last hour
         self._strikes = 0                         # consecutive 429/403 blocks (decay after 6 h clean)
         self._last_block = 0.0
+        self.blocked_since: float | None = None   # wall clock; None = Vinted answers normally
+        self.block_reason: str | None = None
+        self.last_ok: float | None = None         # wall clock of the last page read
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -90,23 +94,67 @@ class VintedClient:
         self._http.cookies.clear()
         await self._throttle()
         resp = await self._http.get(self.base + "/", headers={"Accept": "text/html"})
-        self._session_ready = resp.status_code < 400
         log.info("Vinted session bootstrap: HTTP %s", resp.status_code)
+        if resp.status_code in (403, 429):
+            self._block(resp, "/")                # the homepage refusal is a block: don't send another request
+        self._session_ready = resp.status_code < 400
+
+    def _block(self, resp: httpx.Response, path: str) -> None:
+        """Vinted refuses: stop everything at once. Insisting is exactly what gets an address banned."""
+        challenge = resp.headers.get("cf-mitigated") == "challenge" or resp.status_code == 403
+        self._strikes += 1
+        pause = (6 * 3600 if self._strikes == 1 else 24 * 3600) if challenge \
+            else min(6 * 3600, 600 * 2 ** (self._strikes - 1))
+        self.pause(pause, "vérification anti-robot" if challenge else "trop de requêtes")
+        log.warning("Vinted HTTP %s on %s: pausing all requests %ss (block #%s)",
+                    resp.status_code, path, pause, self._strikes)
+        raise VintedUnavailable(self.status_text())
+
+    def pause(self, seconds: float, reason: str) -> None:
+        self._last_block = time.monotonic()
+        self._open_until = time.monotonic() + seconds
+        self._session_ready = False
+        self.block_reason = reason
+        self.blocked_since = self.blocked_since or time.time()
+
+    def status_text(self) -> str:
+        """What the user must read when Vinted can't be reached."""
+        if not self.circuit_open:
+            return "Vinted répond normalement"
+        at = time.localtime(time.time() + self.cooldown_remaining)
+        day = "" if at.tm_yday == time.localtime().tm_yday else "demain " if self.cooldown_remaining < 86400 else "le %d/%m "
+        return f"Vinted bloque le bot ({self.block_reason}). Prochain essai {time.strftime(day + '%H:%M', at)}"
+
+    def block_state(self) -> dict:
+        return {"until": time.time() + self.cooldown_remaining if self.circuit_open else 0, "strikes": self._strikes,
+                "since": self.blocked_since, "reason": self.block_reason, "last_ok": self.last_ok}
+
+    def restore_block(self, state: dict) -> None:
+        """A restart must not send a request Vinted just refused."""
+        self._strikes = int(state.get("strikes") or 0)
+        self.last_ok, self.blocked_since = state.get("last_ok"), state.get("since")
+        self.block_reason = state.get("reason")
+        if (left := (state.get("until") or 0) - time.time()) > 0:
+            self._last_block = time.monotonic()
+            self._open_until = time.monotonic() + left
 
     async def _throttle(self) -> None:
         async with self._lock:
-            if self.requests_last_hour >= self.max_per_hour:      # hourly cap reached: wait for a slot
-                await asyncio.sleep(self._window[0] + 3600 - time.monotonic() + 1)
+            if self.requests_last_hour >= self.max_per_hour:      # never sleep on the cap while holding the lock
+                minutes = max(1, round((self._window[0] + 3600 - time.monotonic()) / 60))
+                raise VintedUnavailable(f"Plafond de {self.max_per_hour} requêtes/heure atteint, réessaie dans {minutes} min")
             wait = self._last_request + self.min_interval * random.uniform(1.0, 1.4) - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
+            if self.circuit_open:                 # blocked while this request was queued
+                raise VintedUnavailable(self.status_text())
             self._last_request = time.monotonic()
             self._window.append(self._last_request)
             self.requests_made += 1
 
     async def _get(self, path: str, params: Any = None, *, as_json: bool = True, retries: int = 3) -> Any:
         if self.circuit_open:
-            raise VintedUnavailable(f"Vinted en pause ({self.cooldown_remaining}s)")
+            raise VintedUnavailable(self.status_text())
         if not self._session_ready:
             try:
                 await self._bootstrap()
@@ -129,30 +177,23 @@ class VintedClient:
             if resp.status_code == 404:
                 return None
             if resp.status_code in (403, 429):
-                # Rate-limited: stop at once. Retrying a 429 is exactly what gets an IP banned.
-                if time.monotonic() - self._last_block > 6 * 3600:
-                    self._strikes = 0
-                self._strikes += 1
-                self._last_block = time.monotonic()
-                pause = min(3600, 600 * 2 ** (self._strikes - 1))
-                self._open_until = time.monotonic() + pause
-                self._session_ready = False
-                log.warning("Vinted HTTP %s on %s: pausing all requests %ss (block #%s)",
-                            resp.status_code, path, pause, self._strikes)
-                raise VintedUnavailable(f"Vinted limite les requêtes, pause {pause // 60} min")
+                self._block(resp, path)
             if resp.status_code >= 500:
                 self._failures += 1
                 backoff = min(600, 15 * 2 ** self._failures)
                 log.warning("Vinted HTTP %s on %s, backing off %ss", resp.status_code, path, backoff)
                 if self._failures >= 3:
-                    self._open_until = time.monotonic() + backoff
-                    self._session_ready = False
-                    raise VintedUnavailable(f"Vinted indisponible, pause {backoff}s")
+                    self.pause(backoff, "panne de Vinted")
+                    raise VintedUnavailable(self.status_text())
                 await asyncio.sleep(min(backoff, 30))
                 continue
 
             resp.raise_for_status()
             self._failures = 0
+            if self._strikes and time.monotonic() - self._last_block > 6 * 3600:
+                self._strikes = 0
+            self.blocked_since = self.block_reason = None
+            self.last_ok = time.time()
             return resp.json() if as_json else resp.text
         # Retries exhausted (network): never return None here, callers read None as "404 / item gone".
         raise VintedUnavailable("Vinted injoignable (réseau)")
@@ -182,7 +223,13 @@ class VintedClient:
         if spec.price_min or spec.price_max:
             params.append(("currency", "EUR"))
         page_html = await self._get("/catalog", params, as_json=False)
-        listings = parse_catalog_html(page_html, self.domain) if page_html else []
+        try:
+            listings = parse_catalog_html(page_html, self.domain) if page_html else []
+        except PageChanged as exc:
+            # It happened on 26 Nov: a redesign made every search look empty for a month, without a single error.
+            self.pause(6 * 3600, "la page de recherche a changé de format, le bot doit être mis à jour")
+            log.error("Vinted search page no longer readable: parser update needed")
+            raise VintedUnavailable(self.status_text()) from exc
         if spec.query and len(listings) >= 10 and not _relevant(spec.query, listings):
             log.warning("Vinted ignored the search text %r (order=%s): results discarded", spec.query, order)
             return []
@@ -208,7 +255,10 @@ class VintedClient:
         page = await self._get(f"/items/{item_id}", as_json=False)
         if page is None:
             return "gone", None
-        return item_status(page)
+        try:
+            return item_status(page)
+        except PageChanged as exc:
+            raise VintedUnavailable("Fiche Vinted illisible") from exc
 
     async def listing_from_url(self, url: str) -> Listing | None:
         """Build a listing from a bare URL (used by /analyze)."""
