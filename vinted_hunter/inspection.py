@@ -207,7 +207,8 @@ def inspect_listing(listing: Listing, niche: Niche | None) -> Inspection:
             if m and not _negated(clause, m.start()):
                 seen_pos.add(label)
         for rx, label in _SCAMS:
-            if rx.search(clause):
+            m = rx.search(clause)
+            if m and not _negated(clause, m.start()):      # "pas de paypal" is an honest seller
                 scams.add(label)
     # "complet" claims contradict detected missing parts
     if findings:
@@ -224,6 +225,8 @@ def inspect_listing(listing: Listing, niche: Niche | None) -> Inspection:
                                           normalize(listing.title)) else []
         if re.search(r"iphone|galaxy|pixel", normalize(listing.title)):
             needed.append("battery")
+    if niche and (ref := niche.identify(listing.title, None, listing.price)) and ref.required_specs is not None:
+        needed = list(ref.required_specs)
     verification = None
     if niche and niche.vinted_verification and listing.price >= niche.verification_min_price:
         verification = niche.vinted_verification

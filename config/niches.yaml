@@ -90,8 +90,8 @@ niches:
       - {key: retrox, name: Patagonia Retro-X, match: ['retro ?x'], resale: 110, new: 220}
       - {key: synchilla, name: Patagonia Synchilla, match: ['synchilla'], resale: 60, new: 130}
       - {key: better_sweater, name: Patagonia Better Sweater, match: ['better sweater'], resale: 55, new: 150}
-      - {key: moncler_maya, name: Moncler doudoune (Maya, Montclar...), match: ['moncler.*(?:doudoune|maya|montclar|jacket|veste)'], resale: 550}
-      - {key: canada_goose, name: Canada Goose parka, match: ['canada goose'], resale: 450}
+      - {key: moncler_maya, name: Moncler doudoune (Maya, Montclar...), match: ['moncler.*(?:doudoune|maya|montclar|jacket|veste|piumino)', '(?:doudoune|piumino|veste|jacket).*moncler'], resale: 550}
+      - {key: canada_goose, name: Canada Goose parka, match: ['canada goose'], exclude: ['gilet', '\bvest\b', 'bonnet', 'beanie', 'gants?', 'gloves', 'polaire', 't ?shirt', 'sweat', 'pull', 'casquette', 'echarpe'], resale: 450}
       - {key: tnf_himalayan, name: TNF Himalayan / 700 Retro, match: ['himalayan'], exclude: ['nuptse'], resale: 160}
       - {key: arc_gamma, name: Arc'teryx Gamma, match: ['arc ?teryx.*gamma'], resale: 180}
       - {key: salomon_veste, name: Salomon veste technique, match: ['salomon.*(?:veste|jacket|gore)'], resale: 80, generic: true}
@@ -119,8 +119,8 @@ niches:
     vision_checklist: [badge et boutons (Stone Island), étiquettes intérieures et lavage, lentilles goggle (CP), coutures, délavage]
     ai_hints: "Stone Island - vérifier badge, boutons et étiquettes. Carhartt Detroit vintage (made in USA) vaut bien plus que les rééditions."
     models:
-      - {key: stone_overshirt, name: Stone Island overshirt/veste, match: ['stone island.*(veste|jacket|overshirt|surchemise|parka)'], resale: 170, new: 450}
-      - {key: stone_sweat, name: Stone Island sweat/pull, match: ['stone island.*(sweat|pull|hoodie|crewneck)'], resale: 95, new: 250}
+      - {key: stone_overshirt, name: Stone Island overshirt/veste, match: ['stone island.*(veste|jacket|overshirt|surchemise|parka|giacca)', '(veste|jacket|overshirt|surchemise|parka|giacca).*stone island'], resale: 170, new: 450}
+      - {key: stone_sweat, name: Stone Island sweat/pull, match: ['stone island.*(sweat|pull|hoodie|crewneck|felpa|maglione)', '(sweat|pull|hoodie|crewneck|felpa|maglione).*stone island'], resale: 95, new: 250}
       - {key: stone_other, name: Stone Island (autre), match: ['stone island'], resale: 70, generic: true}
       - {key: cp_goggle, name: C.P. Company goggle, match: ['c ?p company.*goggle', 'goggle.*c ?p company'], resale: 180, new: 600}
       - {key: cp_other, name: C.P. Company (autre), match: ['c ?p company'], resale: 75, generic: true}
@@ -166,7 +166,7 @@ niches:
     vision_checklist: [numéro de série visible, état écran et coins, santé batterie (capture), boîtier de charge et charnière, accessoires d'origine]
     ai_hints: "Les AirPods Pro 2 sont la cible n°1 des contrefaçons - un prix < 60% de la cote avec boîte scellée est suspect. Vérifie la mention iCloud déverrouillé pour iPhone/iPad/Mac."
     models:
-      - {key: airpods_pro2, name: AirPods Pro 2, match: ['airpods? pro 2', 'airpods? pro (?:2e|2eme|second|usb ?c)'], resale: 140, new: 279}
+      - {key: airpods_pro2, name: AirPods Pro 2, match: ['airpods? pro 2', 'airpods? pro (?:2e|2eme|second|usb ?c|gen(?:eration)? ?2|deuxieme|zweite|seconda|segunda)'], resale: 140, new: 279}
       - {key: airpods_pro1, name: AirPods Pro (1re gen), match: ['airpods? pro\b'], exclude: ['pro 2', 'max'], resale: 75}
       - {key: airpods_max, name: AirPods Max, match: ['airpods? max'], resale: 330, new: 579}
       - {key: airpods4, name: AirPods 4, match: ['airpods? 4\b'], resale: 95, new: 149}
@@ -233,7 +233,7 @@ niches:
       - {key: ps5_disc, name: PS5 lecteur (fat), match: ['(?:ps ?5|playstation 5).*(?:lecteur|disque|disc|disk|standard|blu ?ray)'], exclude: ['slim', '\bpro\b', '(?:digital|numerique|digitale)'], resale: 300, hardware: true}
       - {key: ps5_unknown, name: PS5 (version à confirmer), match: ['\bps ?5\b|playstation 5'], exclude: ['slim', '\bpro\b', '(?:digital|numerique|digitale)', '(?:lecteur|disque|disc|disk|standard|blu ?ray)'], resale: 290, generic: true, hardware: true}
       - {key: steamdeck_oled, name: Steam Deck OLED, match: ['steam ?deck oled'], resale: 430, new: 569, hardware: true}
-      - {key: steamdeck, name: Steam Deck LCD, match: ['steam ?deck'], exclude: ['oled', 'carte|cartao|tarjeta|scheda|karte|sd ?card|micro ?sd|\bsd\b|batocera|ssd seul|dock|coque|case|etui|housse|grip|protection'], resale: 280, hardware: true}
+      - {key: steamdeck, name: Steam Deck LCD, match: ['steam ?deck'], exclude: ['oled', 'carte|cartao|tarjeta|scheda|karte|sd ?card|micro ?sd|\bsd\b|batocera|ssd seul|coque|\bcase\b|grip|protection', '^(?:dock|station|housse|etui)\b', '(?:dock|housse|etui) (?:pour )?steam'], resale: 280, hardware: true}
       - {key: xsx, name: Xbox Series X, match: ['xbox series x'], resale: 300, new: 549, hardware: true}
       - {key: ps4_pro, name: PS4 Pro, match: ['(ps ?4|playstation 4) pro'], resale: 170, hardware: true}
       - {key: ps4_slim, name: PS4 Slim, match: ['(ps ?4|playstation 4) slim'], exclude: ['pro'], resale: 125, hardware: true}
@@ -445,8 +445,8 @@ niches:
     red_flags: [casque Sony/Bose "neuf" très bas = fake, iPod "refurb" avec batterie chinoise, platine sans cellule]
     vision_checklist: [arceau (fissures), coussinets, numéro de série, accessoires, écran iPod]
     models:
-      - {key: xm5, name: Sony WH-1000XM5, match: ['xm5'], resale: 210, new: 399}
-      - {key: xm4, name: Sony WH-1000XM4, match: ['xm4'], resale: 150}
+      - {key: xm5, name: Sony WH-1000XM5, match: ['xm5'], exclude: ['\bwf\b', 'ecouteurs?', 'earbuds?'], resale: 210, new: 399}
+      - {key: xm4, name: Sony WH-1000XM4, match: ['xm4'], exclude: ['\bwf\b', 'ecouteurs?', 'earbuds?'], resale: 150}
       - {key: bose_qc, name: Bose QuietComfort, match: ['bose.*(?:quiet ?comfort|qc ?(?:35|45|ultra))'], resale: 150, new: 349, generic: true}
       - {key: ipod_classic, name: iPod Classic, match: ['ipod classic|ipod video'], resale: 110}
       - {key: ipod_nano, name: iPod Nano, match: ['ipod nano'], resale: 35}
@@ -583,10 +583,10 @@ niches:
       - {key: supersonic, name: Dyson Supersonic, match: ['supersonic'], resale: 230, new: 449}
       - {key: dyson_v15, name: Dyson V15, match: ['dyson v ?15'], resale: 380, new: 699}
       - {key: dyson_v11, name: Dyson V11, match: ['dyson v ?11'], resale: 230}
-      - {key: tm6, name: Thermomix TM6, match: ['tm ?6\b'], resale: 900}
-      - {key: tm5, name: Thermomix TM5, match: ['tm ?5\b'], resale: 450}
+      - {key: tm6, name: Thermomix TM6, match: ['tm ?6\b'], exclude: ['livre', 'recettes?', 'buch', 'libro', 'book'], resale: 900}
+      - {key: tm5, name: Thermomix TM5, match: ['tm ?5\b'], exclude: ['livre', 'recettes?', 'buch', 'libro', 'book', 'mixtopf'], resale: 450}
       - {key: le_creuset, name: Cocotte Le Creuset, match: ['le creuset'], resale: 90, new: 299, generic: true}
-      - {key: kitchenaid, name: KitchenAid Artisan, match: ['kitchen ?aid'], resale: 260, new: 599}
+      - {key: kitchenaid, name: KitchenAid Artisan, match: ['kitchen ?aid'], exclude: ['bouilloire', 'kettle', 'toaster', 'grille pain', 'blender', 'mixeur', 'mixer plongeant', '2 in 1', 'hand ?mixer', 'moulin'], resale: 260, new: 599}
 
   luxury:
     vinted_verification: authenticity
@@ -683,21 +683,21 @@ niches:
       - {key: mac_mini_m2, name: Mac mini M2 / M2 Pro, match: ['mac ?mini.*\bm2\b'], resale: 400}
       - {key: mac_mini_m1, name: Mac mini M1, match: ['mac ?mini.*\bm1\b'], resale: 300}
       - {key: mac_mini_intel, name: Mac mini Intel, match: ['mac ?mini'], exclude: ['\bm[1-4]\b'], resale: 110, generic: true}
-      - {key: rpi5, name: Raspberry Pi 5, match: ['raspberry pi ?5\b|\brpi ?5\b'], resale: 65, new: 90}
-      - {key: rpi4, name: Raspberry Pi 4, match: ['raspberry pi ?4\b|\brpi ?4\b'], resale: 40}
-      - {key: jetson, name: Nvidia Jetson (Orin/Nano), match: ['jetson'], resale: 280, new: 499, generic: true}
+      - {key: rpi5, name: Raspberry Pi 5, match: ['raspberry pi ?5\b|\brpi ?5\b'], resale: 65, new: 90, required_specs: []}
+      - {key: rpi4, name: Raspberry Pi 4, match: ['raspberry pi ?4\b|\brpi ?4\b'], resale: 40, required_specs: []}
+      - {key: jetson, name: Nvidia Jetson (Orin/Nano), match: ['jetson'], resale: 280, new: 499, generic: true, required_specs: []}
       - {key: nuc, name: Intel NUC, match: ['\bnuc\b'], resale: 120, generic: true}
       - {key: tiny_lenovo, name: Lenovo ThinkCentre Tiny, match: ['thinkcentre|\bm7[0-9]0q\b|\bm9[0-9]0q\b'], resale: 110, generic: true}
       - {key: tiny_hp, name: HP EliteDesk/ProDesk Mini, match: ['(?:elitedesk|prodesk).*(?:mini|\bdm\b)'], resale: 110, generic: true}
       - {key: tiny_dell, name: Dell OptiPlex Micro, match: ['optiplex.*micro'], resale: 100, generic: true}
       - {key: minipc_chinese, name: Minisforum / Beelink, match: ['minisforum|beelink'], resale: 180, generic: true}
-      - {key: synology, name: NAS Synology (DS2xx+/DS9xx+), match: ['synology'], resale: 220, generic: true}
+      - {key: synology, name: NAS Synology (DS2xx+/DS9xx+), match: ['synology'], resale: 220, generic: true, required_specs: []}
 
   pc_hardware:
     feed_catalogs: [3582, 3599, 3580]
     vinted_verification: electronics
     verification_min_price: 50
-    required_specs: [cpu,ram,storage]
+    required_specs: []
     name: "Informatique & cartes graphiques"
     emoji: "💻"
     description: "GPU, CPU, PC portables pro : forte valeur, vendeurs pressés, beaucoup d'erreurs de prix."
@@ -734,8 +734,8 @@ niches:
       - {key: rx7800, name: RX 7800 XT, match: ['rx ?7800'], exclude: ['\bpc\b', 'computer', 'desktop', 'workstation', 'ordinateur', 'unite centrale', 'tour gamer', 'config', 'setup', 'portable', 'laptop', 'portatil', 'portatile', 'notebook', 'alienware', 'omen', 'raider', 'titan', 'legion', 'zephyrus', 'predator', 'nitro', 'tuf gaming f', 'ddr[45]', '\d+ ?(?:go|gb) (?:de )?ram', '\bram\b'], resale: 400, new: 520}
       - {key: r5800x3d, name: Ryzen 7 5800X3D, match: ['5800 ?x3d'], exclude: ['\bpc\b', 'computer', 'desktop', 'workstation', 'ordinateur', 'unite centrale', 'tour gamer', 'config', 'setup', 'portable', 'laptop', 'portatil', 'portatile', 'notebook', 'alienware', 'omen', 'raider', 'titan', 'legion', 'zephyrus', 'predator', 'nitro', 'tuf gaming f', 'ddr[45]', '\d+ ?(?:go|gb) (?:de )?ram', '\bram\b'], resale: 230}
       - {key: r7800x3d, name: Ryzen 7 7800X3D, match: ['7800 ?x3d'], exclude: ['\bpc\b', 'computer', 'desktop', 'workstation', 'ordinateur', 'unite centrale', 'tour gamer', 'config', 'setup', 'portable', 'laptop', 'portatil', 'portatile', 'notebook', 'alienware', 'omen', 'raider', 'titan', 'legion', 'zephyrus', 'predator', 'nitro', 'tuf gaming f', 'ddr[45]', '\d+ ?(?:go|gb) (?:de )?ram', '\bram\b'], resale: 330, new: 420}
-      - {key: x1carbon, name: ThinkPad X1 Carbon, match: ['x1 carbon'], resale: 380, generic: true}
-      - {key: xps13, name: Dell XPS 13/15, match: ['\bxps ?1[35]\b'], resale: 420, generic: true}
+      - {key: x1carbon, name: ThinkPad X1 Carbon, match: ['x1 carbon'], resale: 380, generic: true, required_specs: [cpu, ram, storage]}
+      - {key: xps13, name: Dell XPS 13/15, match: ['\bxps ?1[35]\b'], resale: 420, generic: true, required_specs: [cpu, ram, storage]}
 
   smartphones:
     feed_catalogs: [3661]
@@ -770,11 +770,11 @@ niches:
       - {key: s24u, name: Galaxy S24 Ultra, match: ['s24 ?ultra'], resale: 750, new: 1469}
       - {key: s24, name: Galaxy S24 / S24+, match: ['galaxy s24\b|\bs24\+?(?! ?ultra)\b'], exclude: ['ultra', '\bfe\b'], resale: 480, new: 899}
       - {key: s23u, name: Galaxy S23 Ultra, match: ['s23 ?ultra'], resale: 560}
-      - {key: s23, name: Galaxy S23 / S23+, match: ['galaxy s23\b'], exclude: ['ultra', '\bfe\b'], resale: 370}
+      - {key: s23, name: Galaxy S23 / S23+, match: ['(?:galaxy|samsung) s23\b'], exclude: ['ultra', '\bfe\b'], resale: 370}
       - {key: s22u, name: Galaxy S22 Ultra, match: ['s22 ?ultra'], resale: 380}
       - {key: zflip5, name: Galaxy Z Flip 5/6, match: ['z ?flip ?[56]'], resale: 420}
       - {key: zfold5, name: Galaxy Z Fold 5/6, match: ['z ?fold ?[56]'], resale: 820}
-      - {key: pixel9, name: Pixel 9 / 9 Pro, match: ['pixel ?9'], resale: 520, new: 899}
+      - {key: pixel9, name: Pixel 9 / 9 Pro, match: ['pixel ?9\b'], resale: 520, new: 899}
       - {key: pixel8pro, name: Pixel 8 Pro, match: ['pixel ?8 ?pro'], resale: 450}
       - {key: pixel8, name: Pixel 8, match: ['pixel ?8\b'], exclude: ['pro'], resale: 330}
       - {key: pixel7pro, name: Pixel 7 Pro, match: ['pixel ?7 ?pro'], resale: 290}
@@ -784,12 +784,12 @@ niches:
       - {key: pixel7, name: Pixel 7, match: ['pixel ?7\b'], exclude: ['pro', '7a'], resale: 220}
       - {key: pixel6pro, name: Pixel 6 Pro, match: ['pixel ?6 ?pro'], resale: 190}
       - {key: s23fe, name: Galaxy S23 FE, match: ['s23 ?fe'], resale: 270}
-      - {key: s22, name: Galaxy S22 / S22+, match: ['galaxy s22\b'], exclude: ['ultra'], resale: 260}
-      - {key: s21, name: Galaxy S21 / S21+ / Ultra, match: ['galaxy s21'], resale: 190, generic: true}
-      - {key: a55, name: Galaxy A55, match: ['galaxy a55'], resale: 240, new: 479}
-      - {key: a54, name: Galaxy A54, match: ['galaxy a54'], resale: 190}
-      - {key: xiaomi14, name: Xiaomi 14 / 14 Pro, match: ['xiaomi 14\b'], exclude: ['ultra', 't\b'], resale: 480}
-      - {key: xiaomi13, name: Xiaomi 13 / 13 Pro, match: ['xiaomi 13\b'], exclude: ['ultra', 'lite', 't\b'], resale: 330}
-      - {key: oneplus12, name: OnePlus 12, match: ['oneplus 12\b'], exclude: ['r\b'], resale: 520}
-      - {key: oneplus11, name: OnePlus 11, match: ['oneplus 11\b'], exclude: ['r\b'], resale: 330}
+      - {key: s22, name: Galaxy S22 / S22+, match: ['(?:galaxy|samsung) s22\b'], exclude: ['ultra'], resale: 260}
+      - {key: s21, name: Galaxy S21 / S21+ / Ultra, match: ['(?:galaxy|samsung) s21'], resale: 190, generic: true}
+      - {key: a55, name: Galaxy A55, match: ['(?:galaxy|samsung) a55'], resale: 240, new: 479}
+      - {key: a54, name: Galaxy A54, match: ['(?:galaxy|samsung) a54'], resale: 190}
+      - {key: xiaomi14, name: Xiaomi 14 / 14 Pro, match: ['xiaomi 14\b'], exclude: ['ultra', '\b14 ?t\b'], resale: 480}
+      - {key: xiaomi13, name: Xiaomi 13 / 13 Pro, match: ['xiaomi 13\b'], exclude: ['ultra', 'lite', '\b13 ?t\b'], resale: 330}
+      - {key: oneplus12, name: OnePlus 12, match: ['oneplus 12\b'], exclude: ['\b12 ?r\b'], resale: 520}
+      - {key: oneplus11, name: OnePlus 11, match: ['oneplus 11\b'], exclude: ['\b11 ?r\b'], resale: 330}
       - {key: nothing2, name: Nothing Phone (2), match: ['nothing phone ?\(?2\b'], resale: 280}

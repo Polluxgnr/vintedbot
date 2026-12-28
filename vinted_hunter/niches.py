@@ -54,6 +54,11 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+/ ]", " ", text.lower())).strip()
 
 
+# Phone/console cases in the other languages found on vinted.fr.
+_FOREIGN_CASE = re.compile(r"\b(?:funda|hulle|schutzhulle|handyhulle|cover|custodia|hoes|hoesje|case|carcasa|capa|etui|coque|"
+                           r"panzerglas|halterung)\b")
+
+
 class RefModel(BaseModel):
     key: str
     name: str
@@ -61,6 +66,7 @@ class RefModel(BaseModel):
     resale: float                     # typical resale price, very good condition, on Vinted
     new: float | None = None          # approximate retail price new (prix neuf)
     generic: bool = False             # catch-all model ("Stone Island (autre)"): never enough for a pépite
+    required_specs: list[str] | None = None   # overrides the niche's (a graphics card has no processor to state)
     hardware: bool = False            # a console/device: a game title in the listing means it's not this model
     exclude: list[str] = Field(default_factory=list)
 
@@ -152,6 +158,8 @@ class Niche(BaseModel):
         ("... CONTAX T2 YASHICA T4 ...") which would mis-price cheap items.
         """
         text = normalize(title)
+        if self.vinted_verification == "electronics" and _FOREIGN_CASE.search(text) and not _WITH.search(text):
+            return None   # "Funda iPhone 13 Pro", "Cover Galaxy S23": a case
         if any(re.search(g, text) for g in self.model_guard):
             return None   # a game, a controller, a card, a kids' item... not the reference product
         hits = [m for m in self.models if m.matches(text)]
@@ -182,6 +190,10 @@ class Niche(BaseModel):
         for q in self.queries:
             words.update(normalize(q).split())
         return words - _STOPWORDS
+
+
+_OTHER_PRODUCT = re.compile(r"\b(?:livres?|romans?|mangas?|bd|jeux?|games?|manettes?|controllers?|coques?|housses?|etuis?|"
+                            r"chargeurs?|cables?|figurines?|posters?|support|accessoires?|tome)\b")
 
 
 def signature_key(title: str, brand: str | None) -> str:
@@ -219,9 +231,11 @@ class NicheCatalog:
             if niche.identify(query):
                 return niche
         words = set(norm.split()) - _STOPWORDS
+        if not words or _OTHER_PRODUCT.search(norm):
+            return None           # "livre harry potter" is not LEGO, "manette ps5" is not a console
         best, best_score = None, 0
         for niche in self:
             score = len(words & niche.keywords())
-            if score > best_score:
+            if score > best_score and score / len(words) >= 0.75:
                 best, best_score = niche, score
         return best
