@@ -15,25 +15,28 @@ Finds mispriced Vinted listings, checks them with AI (text + photos) and against
 
 Le PC doit rester allumé (Paramètres → Système → Alimentation → Veille : Jamais).
 
-## Recherches précises et alertes perso
+## Alertes précises
 
-Écris ce que tu veux en une phrase, le bot en tire des filtres stricts, même sans IA :
+Écris une phrase. Le bot montre les filtres qu'il a compris avant de créer l'alerte.
 
-| Tu écris | Le bot filtre |
+| Tu écris | Filtres appliqués |
 |---|---|
-| *tee carhartt moins de 10 € en super bon état avec un logo graphique* | t-shirt Carhartt · ≤ 10 € · neuf/très bon état · l'annonce doit parler de logo/print |
-| *pack chaussettes boss neuf taille M unicolore pour moi* | pack/lot · neuf · taille M · exclut rayé/motif/camo · mode **perso** |
-| *alerte moi pour un rolex submariner sous 5000 €* | alerte permanente créée directement |
+| *alerte pull lacoste bleu marine taille M très bon état moins de 25 €* | pull + Lacoste exigés, bleu marine, M, très bon état ou mieux, ≤ 25 € |
+| *alerte livre harry potter et la chambre des secrets poche moins de 5 €* | livre, mots du titre exigés (titre, description ou fiche du livre), poche, ≤ 5 € |
+| *alerte 9782070584642 max 6 euros* | cet ISBN exact |
+| *manga one piece tome 104 en français 4 € max* | tome 104, pas en anglais, ≤ 4 € |
+| *jean levis 501 W32 L34 entre 20 et 40 €* | les deux tailles, fourchette de prix |
 
-- **Mode perso** (« pour moi », « for me ») : tu reçois chaque annonce qui colle aux critères et au budget, d'un vendeur sûr, même sans marge de revente.
-- **Mode revente** (par défaut) : seulement les vraies pépites.
-- Après chaque recherche, **👁 M'alerter sur cette recherche** la transforme en alerte.
+- Une alerte précise envoie **toute annonce qui correspond**, d'un vendeur sûr, sans condition de revente. Quand le vendeur n'a pas indiqué la taille ou la couleur, la carte le signale.
+- Les produits s'écrivent dans toutes les langues de Vinted : « pull » trouve aussi « maglione », « jersey », « trui ».
+- `/watches` : voir les critères, modifier (en réécrivant la phrase), mettre en pause, supprimer.
+- Une phrase sans critère (« ps5 slim ») lance une recherche de revente, avec le filtre « pépites ».
 
 ## What it scans
 
 - **Where:** vinted.fr (configurable with `VINTED_DOMAIN`). It reads the same server-rendered search and item pages a browser gets, because Vinted retired its public catalog JSON endpoint.
 - **What:** 19 niches with about 290 reference models (`config/niches.yaml`). Each niche has 8–18 search queries that rotate, newest listings first, about 46 listings per page.
-- **How much:** about 5,000 listings per hour in the first live runs, with 3 s between requests. Productive niches are polled more often (adaptive scheduling) and idle ones less.
+- **How much:** at most 150 requests per hour (up to about 90 listings per search page). Productive niches are polled more often (adaptive scheduling) and idle ones less.
 - **What it keeps:** every listing is stored as a price observation (the market memory), and listings matched to a catalog model enter the sales database.
 
 ## How it decides: the cost cascade
@@ -46,23 +49,26 @@ Every listing goes down a funnel. Cheap steps see everything; expensive steps se
 | 1 | Reads the whole description: missing parts (controllers, dock, lens, charging case…), defects, scam signals (WhatsApp, payment outside Vinted), seller trust | free |
 | 1 | Valuation: reference price + live comparables + **real sales** from the sales database, normalized by condition, capped at 90 % of retail for non-collectibles | free |
 | — | Item page fetch (description, all photos, seller rating, upload date), only for promising listings | 1 request |
-| 2 | **Haiku 5.5** batch triage, ~20 listings per call: exact model, relevance, missing parts, new price, fake risk, seller legitimacy | ~$0.0008 per call |
-| 3 | **Haiku 5.5 vision** on 4 photos, with a 1k-token reasoning budget: condition, visible missing parts, authenticity | ~$0.0015/item |
-| 4 | **Sonnet 5.5** verdict, with a 3k-token reasoning budget: BUY/NEGOTIATE/SKIP, max buy price, time to sell, negotiation message, resale ad | ~$0.04/item |
-| 5 | **Opus 5.5** expert opinion, only when you press the button | on demand |
+| 2 | Text triage by a **free model** (Nemotron 3.5 VL): is it really that product, missing parts, fake risk | 0 € |
+| 3 | Photo check by a **free model** (Particle 1): condition, visible missing parts, authenticity | 0 € |
+| 4 | Verdict on the best deals: BUY/NEGOTIATE/SKIP, max buy price, messages | 0 € |
+| 5 | **Opus 5.5** expert opinion, only when you press the button | paid credits |
+
+Free models are slow (1 to 2 minutes per batch) and sometimes saturated: the bot then tries the next model in `MODEL_FALLBACKS`. Limits are 20 requests/min and 50/day, or 1000/day once 10 $ of credits were ever bought. A **negative** OpenRouter balance can block free models too. On 35 real alerts, the free triage rejected all 22 wrong ones.
 
 A daily AI budget (editable in Telegram) stops the expensive tiers first. Verdicts are cached, so nothing is paid for twice.
 
 ## "Pépites only" alerts (default)
 
 An alert fires only when **every** check passes:
+- **Confirmed by the AI** as the right product, and filed by Vinted in the right category (a controller is under "Manettes", not "Consoles").
 - **Exact model identified.** Catch-all models don't count.
 - **Description read.** Missing parts and defects are deducted from the value.
 - **Price ≥ 35 % under the estimate,** but not under 30 % of it (that usually means a different product or a scam).
 - **Money:** profit ≥ 30 € (or the niche minimum) and margin ≥ 40 %.
 - **Confidence:** price-estimate confidence ≥ 60 % and score ≥ 55.
 - **Seller** not 🔴, and no scam signals.
-- **Live market check:** the bot searches the exact model on Vinted right then and compares against at least 5 identical listings, with prices normalized to the same condition. At most 1 may be cheaper, and the price must be ≥ 25 % under their median.
+- **Live market check:** the bot searches the exact model on Vinted right then and compares against at least 3 identical listings online (8 with the last 14 days), with prices normalized to the same condition. At most 1 may be cheaper, and the price must be ≥ 25 % under their median.
 - **Fake-prone niches** (luxury, watches, Apple, smartphones): the AI photo check is mandatory.
 
 **💎 Quality mode** (on by default, toggle in ⚙️ Réglages): pépites must also be **new** (with or without tags), of an identified brand model, in a low-fake-risk niche (or with Vinted's verification available), from a seller with ≥ 5 reviews and ≥ 4.5★. Niche watches then ask Vinted for new items only, so every request counts. Fewer alerts, each one fast and safe to resell. Even with the mode off, the score rewards new condition (+5/+7), low fake risk (+4) and established sellers (+3), and penalises fake-prone niches (−5/−10).
@@ -121,7 +127,7 @@ Resale prices are seeds; live comparables and real sales take over as data accum
 
 - **Plain message,** e.g. *"mini pc pour héberger une IA, moins de 300€"*: the AI turns it into a search.
 - **A Vinted link:** full analysis (photos, price estimate, live market check, verdict, negotiation message).
-- **/hunt:** guided 5-question wizard.
+- **/hunt:** guided search in 2 steps.
 - **/top:** the sortable radar.
 - **/price:** market prices by condition, plus real sales.
 - **/niches, /watches, /portfolio, /stats, /settings.**
@@ -165,7 +171,8 @@ python -m vinted_hunter analyze https://www.vinted.fr/items/123
 
 ## Notes
 
-- **Your home IP is protected:** the bot runs on the same connection you buy from, so a Vinted ban would hurt. It waits 3–4 s between requests and makes at most **360 requests per hour** (`VINTED_MAX_REQUESTS_PER_HOUR` in `.env`). The harvester only uses half of that, so searches always have room. On the **first** 429/403 it stops everything for 10 min, doubling up to 1 h if blocks repeat. No proxy rotation or anti-bot evasion. Raising the cap means more data, at your own risk; 360–500 is the sensible range.
+- **Rate and blocks:** 5 to 7 s between requests, at most **150 requests per hour** (`VINTED_MAX_REQUESTS_PER_HOUR`), of which 20 % are reserved for your own searches. On a refusal the bot stops at once: 10 min doubling up to 6 h for a rate limit, 6 h then 24 h for an anti-bot challenge. The pause survives a restart and you get a Telegram message when it lasts, and when it ends. No proxy rotation or anti-bot evasion: if Vinted refuses automated access, the bot waits.
+- **Vinted's terms** do not allow automated collection. Use it knowingly.
 - **Languages:** vinted.fr shows listings from all over Europe. Foreign listings are translated into French, by the AI or, when OpenRouter is unreachable, by the free MyMemory API. Defects are read in FR/EN/IT/ES/DE/NL/PT (« non si accende », « defekt », « for parts »…), and a broken or « sold as is » item is never a pépite.
 - **Database location:** `%USERPROFILE%\.vinted_hunter`, outside any synced folder.
 - **Tests:** `pip install -r requirements-dev.txt && python -m pytest`.
