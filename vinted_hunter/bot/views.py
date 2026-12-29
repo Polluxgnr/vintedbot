@@ -593,7 +593,8 @@ def feeds_view(rows: list[dict], pricer=None) -> tuple[str, Kb]:
                      + (f" · {w['hits']} alerte(s)" if w["hits"] else ""))
         btns.append(Btn(f"{'✅' if w['active'] else '⬜'} {w['name'][:20]}", callback_data=f"f:t:{w['id']}"))
     if pricer:
-        lines.append(f"\n🧠 Prix appris sur {pricer.trained_on:,} annonces, {len(pricer.weights):,} mots connus.".replace(",", " "))
+        seen, known = (f"{n:,}".replace(",", " ") for n in (pricer.trained_on, len(pricer.weights)))
+        lines.append(f"\n🧠 Prix appris sur {seen} annonces, {known} mots connus.")
     grid = [btns[i:i + 2] for i in range(0, len(btns), 2)]
     return "\n".join(lines), Kb([*grid, [Btn("➕ Ajouter une marque", callback_data="f:add:0")]])
 
