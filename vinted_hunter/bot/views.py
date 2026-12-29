@@ -12,11 +12,10 @@ from telegram import InlineKeyboardMarkup as Kb
 from ..config import RuntimeSettings
 from ..lang import NAMES as LANG_NAMES
 from ..models import Deal, Recommendation
-from ..niches import Niche
 
 FLAG_LABELS = {
     "prix_suspect": "🚨 Prix anormalement bas (fake/arnaque ?)",
-    "auth_non_verifiee": "🛡 Authenticité non vérifiée (niche à contrefaçons)",
+    "auth_non_verifiee": "🛡 Authenticité non vérifiée (produit souvent contrefait)",
     "baisse_prix": "📉 Baisse de prix",
 }
 REC_LABELS = {
@@ -53,10 +52,10 @@ def _age(minutes: float | None) -> str:
 def main_menu() -> Kb:
     return Kb([
         [Btn("🔎 Nouvelle chasse", callback_data="m:hunt"), Btn("🔗 Analyser une annonce", callback_data="m:analyze")],
-        [Btn("🎯 Niches", callback_data="m:niches"), Btn("👁 Mes alertes", callback_data="m:watches")],
+        [Btn("📡 Fils surveillés", callback_data="m:feeds"), Btn("👁 Mes alertes", callback_data="m:watches")],
         [Btn("💶 Prix du marché", callback_data="m:price"), Btn("🏆 Radar / Top", callback_data="m:top")],
         [Btn("💼 Portefeuille", callback_data="m:pf"), Btn("📊 Stats", callback_data="m:stats")],
-        [Btn("📊 Étude des niches", callback_data="m:study"), Btn("⚙️ Réglages", callback_data="m:settings")],
+        [Btn("⚙️ Réglages", callback_data="m:settings")],
         [Btn("ℹ️ Comment ça marche", callback_data="m:help")],
     ])
 
@@ -67,7 +66,7 @@ WELCOME = (
     "<i>« alerte livre dune tome 2 poche moins de 5 € »</i>\n"
     "• Écris un produit pour chercher tout de suite : <i>« AirPods Pro 2 à moins de 90 € »</i>\n"
     "• Colle un lien Vinted pour une analyse complète (photos + cote + verdict)\n"
-    "• Active des <b>niches</b> pour recevoir des alertes en continu\n\n"
+    "• Je surveille aussi tout seul les marques qui rapportent : /fils\n\n"
     "Chaque annonce est lue en entier : pièces manquantes, défauts, fiabilité du vendeur, prix neuf, "
     "cote du marché. Touche <b>ℹ️ Comment ça marche</b> pour comprendre chaque chiffre."
 )
@@ -79,6 +78,8 @@ HELP_PAGES = {
         "1️⃣ <b>Ventes réelles</b> : le bot revient voir les annonces ; vendues, leur dernier prix compte. C'est la source "
         "principale : 30 ventes pèsent presque 4 fois plus que tous les prix affichés.\n"
         "2️⃣ <b>Prix affichés</b> des 90 derniers jours, ramenés à 88 % (écart mesuré entre prix demandé et prix vendu).\n"
+        "🧠 <b>Mots du titre</b> : j'apprends chaque jour ce que vaut chaque mot, marque par marque (« manette » fait "
+        "baisser, « maya » fait monter). Quand cette cote et celle du modèle divergent, j'achète sur la plus prudente.\n"
         "3️⃣ <b>Prix de départ</b> du catalogue et <b>avis de l'IA</b> : seulement tant qu'il y a peu de ventes.\n\n"
         "Vérifié sur 2 600 ventes : l'écart typique avec le prix de vente est de 22 %, et une vente sur quatre se fait "
         "nettement moins cher que la cote.\n\n"
@@ -99,7 +100,7 @@ HELP_PAGES = {
     ),
     "profit": (
         "💰 <b>Le profit net</b>\n\n"
-        "<b>Coût total</b> = prix + protection acheteur Vinted (5 % + 0,70 €) + frais de port estimés de la niche.\n"
+        "<b>Coût total</b> = prix + protection acheteur Vinted (5 % + 0,70 €) + frais de port estimés.\n"
         "<b>Profit net</b> = cote (ajustée) − coût total. Vendre sur Vinted est gratuit pour le vendeur.\n"
         "<b>Marge</b> = profit ÷ coût total.\n\n"
         "Pour un achat perso, le même chiffre s'affiche comme « Économie vs cote »."
@@ -115,9 +116,9 @@ HELP_PAGES = {
         "• Demande (favoris/vues) : jusqu'à 7\n\n"
         "Malus : prix suspect −18, arnaque probable −30, pièces manquantes −3 chacune, risque fake IA jusqu'à −35, "
         "verdict IA « passer » −25 (« acheter » +8).\n"
-        "Qualité : neuf avec étiquette +7, neuf +5, état moyen −4 · niche à faible risque +4, à contrefaçons "
+        "Qualité : neuf avec étiquette +7, neuf +5, état moyen −4 · produit rarement contrefait +4, à contrefaçons "
         "−5/−10 (sauf vérification Vinted) · vendeur établi (≥ 20 avis, ≥ 4,8★) +3.\n"
-        "Plafonds : profit ≤ 0 → max 25. Niches à contrefaçons sans vérification photo : max 55 (luxe, montres, Apple) "
+        "Plafonds : profit ≤ 0 → max 25. Produits souvent contrefaits sans vérification photo : max 55 (luxe, montres, Apple) "
         "ou 75.\n\n"
         "Une alerte part si score ≥ score min, profit ≥ profit min et marge ≥ marge min (voir ⚙️ Réglages)."
     ),
@@ -137,17 +138,17 @@ HELP_PAGES = {
         "• modèle identifié précisément (pas une catégorie fourre-tout, pas un jeu/manette/carte/article enfant)\n"
         "• description lue en entier, pièces manquantes et défauts déduits\n"
         "• prix ≥ 35 % sous la cote, mais pas &lt; 30 % de la cote (= autre produit ou arnaque)\n"
-        "• profit ≥ 30 € (ou le min de la niche) et marge ≥ 40 %\n"
+        "• profit ≥ 30 € et marge ≥ 40 %\n"
         "• confiance de la cote ≥ 60 %, score ≥ 55, rentable dans ≥ 80 % des cas\n"
         "• <b>prix rare</b> : au plus 10 % des annonces du modèle à ce prix ou moins. Beaucoup de « neufs » au même prix cassé, "
         "ce sont des contrefaçons, pas des affaires\n"
         "• vendeur pas 🔴, aucun signal d'arnaque\n"
         "• <b>vérification du marché en direct</b> : le bot recherche le modèle exact sur Vinted à l'instant, "
         "compare avec au moins 3 annonces identiques en ligne (même état) : au plus 1 moins chère, et ≥ 25 % sous la médiane\n"
-        "• niches à contrefaçons : vérification photo IA obligatoire (luxe, montres, Apple) ou vendeur 🟢 "
+        "• produits souvent contrefaits : vérification photo IA obligatoire (luxe, montres, Apple) ou vendeur 🟢 "
         "+ prix plausible (sneakers, streetwear…)\n"
         "• <b>💎 mode qualité</b> (activé par défaut) : article <b>neuf</b> (avec ou sans étiquette), modèle de "
-        "marque identifié, niche à faible risque de contrefaçon (sinon vérification Vinted exigée), vendeur avec "
+        "marque identifié ou bien connu, rarement contrefait (sinon vérification Vinted exigée), vendeur avec "
         "≥ 5 avis et ≥ 4,5★. Moins d'alertes, mais faciles à revendre vite et sans mauvaise surprise.\n\n"
         "Tu peux repasser en mode « normal » ou couper le mode qualité dans ⚙️ Réglages."
     ),
@@ -335,6 +336,10 @@ def criteria_text(spec) -> str:
 def known_price_text(k: dict | None) -> str:
     if not k:
         return ""
+    if "range" in k:
+        lo, mid, hi = k["range"]
+        return (f"\n\n💡 D'après les annonces que j'ai lues, ça se vend <b>~{mid:.0f} €</b> en très bon état (entre {lo:.0f} et "
+                f"{hi:.0f} €)" + ("." if k["sure"] else ", mais je connais mal ce produit."))
     lines = [f"\n\n💡 <b>{e(k['name'])}</b>, d'après ma base ({k['sold']} ventes suivies, {k['seen']} annonces) :"]
     for cond, r in k["rows"].items():
         target = f", bonne affaire sous <b>{r['max']:.0f} €</b>" if r["max"] >= 5 else ""
@@ -389,7 +394,7 @@ def radar_cb(st: dict, **change) -> str:
 def radar_view(deals: list[Deal], total: int, st: dict, niches: list[tuple[str, int, float]],
                labels: dict[str, str], per_page: int = 8) -> tuple[str, Kb]:
     """The radar: every live good deal, best expected profit first, with filters and a per-niche summary."""
-    scope = labels.get(st["niche"], "toutes niches") if st["niche"] else "toutes niches"
+    scope = labels.get(st["niche"], "tous produits") if st["niche"] else "tous produits"
     filters = [f for f, on in (("🔥 pépites", st["pep"]), ("🧠 analysées IA", st["ana"])) if on]
     if RADAR_MIN_PROFITS[st["mp"]]:
         filters.append(f"profit ≥ {RADAR_MIN_PROFITS[st['mp']]} €")
@@ -575,35 +580,27 @@ def wizard_budget() -> Kb:
 
 
 
-def wizard_niches(niches: list[Niche]) -> Kb:
-    rows, row = [], []
-    for n in niches:
-        row.append(Btn(n.label, callback_data=f"w:n:{n.id}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    return Kb(rows)
-
-
-
-
-# ------------------------------------------------------------------ niches / watches / settings
-def niches_view(niches: list[Niche], active: set[str]) -> tuple[str, Kb]:
-    lines = ["🎯 <b>Niches surveillées en continu</b>\nTouchez pour activer/désactiver.\n"]
-    rows = []
-    for n in niches:
-        on = n.id in active
-        lines.append(f"{'✅' if on else '⬜'} {n.emoji} <b>{e(n.name)}</b> — {e(n.description)}")
-        rows.append([Btn(f"{'✅' if on else '⬜'} {n.label}", callback_data=f"n:t:{n.id}")])
-    rows.append([Btn("✅ Tout activer", callback_data="n:all:1"), Btn("⬜ Tout couper", callback_data="n:all:0")])
-    return "\n".join(lines), Kb(rows)
+# ------------------------------------------------------------------ feeds / watches / settings
+def feeds_view(rows: list[dict], pricer=None) -> tuple[str, Kb]:
+    """What the bot reads on its own, best earner first."""
+    lines = ["📡 <b>Ce que je surveille tout seul</b>\n",
+             "Chaque fil lit les dernières annonces d'une marque ou d'une catégorie. Ceux qui rapportent sont lus plus "
+             "souvent, les autres s'effacent.\n"]
+    btns = []
+    for w in rows:
+        gain = f"~{w['score'] or 0:.0f} € par lecture" if w["polls"] else f"~{w['score'] or 0:.0f} € espérés, pas encore lu"
+        lines.append(f"{'✅' if w['active'] else '⬜'} <b>{e(w['name'])}</b> · {gain}"
+                     + (f" · {w['hits']} alerte(s)" if w["hits"] else ""))
+        btns.append(Btn(f"{'✅' if w['active'] else '⬜'} {w['name'][:20]}", callback_data=f"f:t:{w['id']}"))
+    if pricer:
+        lines.append(f"\n🧠 Prix appris sur {pricer.trained_on:,} annonces, {len(pricer.weights):,} mots connus.".replace(",", " "))
+    grid = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    return "\n".join(lines), Kb([*grid, [Btn("➕ Ajouter une marque", callback_data="f:add:0")]])
 
 
 def watches_view(watches: list[dict], vinted=None) -> tuple[str, Kb]:
-    mine = [w for w in watches if w["kind"] != "niche"]
-    niches = [w for w in watches if w["kind"] == "niche"]
+    mine = [w for w in watches if w["kind"] != "feed"]
+    auto = [w for w in watches if w["kind"] == "feed"]
     lines, rows = ["🔔 <b>Tes alertes précises</b>\n"], []
     for w in mine:
         state = "▶️" if w["active"] else "⏸"
@@ -613,9 +610,9 @@ def watches_view(watches: list[dict], vinted=None) -> tuple[str, Kb]:
         lines.append("Aucune. Écris-moi simplement ce que tu veux, par exemple :\n"
                      "<i>« alerte pull lacoste bleu marine taille M très bon état moins de 25 € »</i>\n"
                      "<i>« alerte livre dune tome 2 poche moins de 5 € »</i>")
-    on = sum(bool(w["active"]) for w in niches)
-    lines.append(f"\n🎯 <b>Niches de revente</b> : {on} actives sur {len(niches)}")
-    rows.append([Btn("🎯 Gérer les niches", callback_data="m:niches")])
+    on = sum(bool(w["active"]) for w in auto)
+    lines.append(f"\n📡 <b>Surveillance automatique</b> : {on} marques et catégories")
+    rows.append([Btn("📡 Voir les fils", callback_data="m:feeds")])
     return "\n".join(lines) + (health_line(vinted) if vinted else ""), Kb(rows)
 
 

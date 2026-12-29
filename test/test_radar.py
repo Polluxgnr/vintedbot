@@ -43,6 +43,6 @@ async def test_radar_sort_filter_and_render(tmp_path):
         assert "3 affaires encore en ligne" in text
         assert any(b.callback_data == "rv:3" for row in kb.inline_keyboard for b in row)
         assert (await db.get_deal(1)).listing.id == 1                # radar deals open as cards
-        assert set((await db.cleanup()).keys()) == {"price_obs", "radar", "verdicts", "listings", "watch_seen", "tracking"}
+        assert set((await db.cleanup()).keys()) == {"price_obs", "radar", "verdicts", "listings", "watch_seen", "tracking", "price_book"}
     finally:
         await db.close()

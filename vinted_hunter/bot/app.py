@@ -35,6 +35,7 @@ from ..config import Settings
 from ..runtime import Services, build_services
 from ..criteria import apply_to_spec, is_precise, parse_request
 from ..vinted.client import VintedUnavailable
+from .. import feeds
 from . import views as v
 
 log = logging.getLogger(__name__)
@@ -186,8 +187,7 @@ class HunterBot:
                 CallbackQueryHandler(self.wiz_start, pattern=r"^m:hunt$"),
             ],
             states={
-                Q_QUERY: [CallbackQueryHandler(self.wiz_niche, pattern=r"^w:n:"),
-                          MessageHandler(filters.TEXT & ~filters.COMMAND, self.wiz_query)],
+                Q_QUERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.wiz_query)],
                 Q_BUDGET: [CallbackQueryHandler(self.wiz_budget, pattern=r"^w:b:"),
                            MessageHandler(filters.TEXT & ~filters.COMMAND, self.wiz_budget)],
             },
@@ -199,10 +199,10 @@ class HunterBot:
         app.add_handler(wizard)
 
         for name, fn in {
-            "start": self.cmd_start, "menu": self.cmd_start, "niches": self.show_niches, "watches": self.show_watches,
+            "start": self.cmd_start, "menu": self.cmd_start, "niches": self.show_feeds, "watches": self.show_watches,
             "analyze": self.cmd_analyze, "price": self.cmd_price, "stats": self.show_stats, "top": self.show_top,
             "portfolio": self.show_portfolio, "settings": self.show_settings, "help": self.show_help,
-            "aide": self.show_help, "etude": self.show_study,
+            "aide": self.show_help, "fils": self.show_feeds,
         }.items():
             app.add_handler(CommandHandler(name, fn))
 
@@ -210,7 +210,7 @@ class HunterBot:
         app.add_handler(CallbackQueryHandler(self.on_question, pattern=r"^q:"))
         app.add_handler(CallbackQueryHandler(self.on_watch_last, pattern=r"^sv$"))
         app.add_handler(CallbackQueryHandler(self.on_go, pattern=r"^go$"))
-        app.add_handler(CallbackQueryHandler(self.on_niche, pattern=r"^n:"))
+        app.add_handler(CallbackQueryHandler(self.on_feed, pattern=r"^f:"))
         app.add_handler(CallbackQueryHandler(self.on_watch, pattern=r"^wa:"))
         app.add_handler(CallbackQueryHandler(self.on_deal, pattern=r"^d:"))
         app.add_handler(CallbackQueryHandler(self.on_setting, pattern=r"^s:"))
@@ -229,11 +229,10 @@ class HunterBot:
         self.sv = await build_services(self.settings)
         await app.bot.set_my_commands([
             BotCommand("hunt", "Nouvelle chasse guidée"), BotCommand("analyze", "Analyser un lien Vinted"),
-            BotCommand("price", "Prix du marché d'un produit"), BotCommand("niches", "Niches surveillées"),
+            BotCommand("price", "Prix du marché d'un produit"), BotCommand("fils", "Marques et catégories surveillées"),
             BotCommand("watches", "Mes alertes"), BotCommand("top", "Radar : toutes les bonnes affaires, triables"),
             BotCommand("portfolio", "Achats / ventes / profit"), BotCommand("stats", "Statistiques & coût IA"),
             BotCommand("settings", "Réglages"), BotCommand("aide", "Comment sont calculés cote, confiance, score"),
-            BotCommand("etude", "Étude des niches les plus rentables"),
             BotCommand("menu", "Menu principal"),
         ])
         app.bot_data["loop"] = asyncio.create_task(self.hunter.run_forever(self.notify, self.broadcast))
@@ -257,7 +256,7 @@ class HunterBot:
             return
         if not allowed and chat.type == "private" and update.message and update.message.text and update.message.text.startswith("/start"):
             await self.db.add_owner(chat.id)          # first user claims a fresh bot
-            await self._enable_default_niches(chat.id)
+            await self._enable_default_feeds(chat.id)
             log.info("Chat %s is now the bot owner", chat.id)
             return
         if update.message and chat.type == "private":
@@ -374,7 +373,7 @@ class HunterBot:
         rs = await self._rs(chat_id)
         context.chat_data["last_spec"] = spec
         try:
-            deals, niche = await self.hunter.hunt(spec, rs, progress)
+            deals, _ = await self.hunter.hunt(spec, rs, progress)
         except VintedUnavailable as exc:
             await status.edit_text(
                 f"🔴 {v.e(exc)}.\n\nLa recherche n'a pas pu se faire, ce n'est donc <b>pas</b> « aucun résultat ». "
@@ -404,8 +403,6 @@ class HunterBot:
         good = _dedupe_relists(good)
         shown = (good or _dedupe_relists([d for d in deals if d.listing.id not in sus_ids])[:3])[:20]
         summary = f"✅ Chasse terminée : <b>{v.e(spec.describe())}</b>\n"
-        if niche:
-            summary += f"Niche : {v.e(niche.label)}\n"
         if pepites:
             summary += f"🔥 <b>{len(pepites)} pépite(s) vérifiée(s)</b> sur le marché en direct."
         elif good:
@@ -446,8 +443,7 @@ class HunterBot:
             [v.Btn("🔔 Créer l'alerte", callback_data="sv"), v.Btn("🛒 Voir sur Vinted", url=v.vinted_url(spec))]]))
 
     async def add_watch(self, chat_id: int, spec: SearchSpec) -> None:
-        niche = self.sv.niches.get(spec.niche_id)
-        name = (spec.query or (niche.name if niche else "Recherche"))[:40]
+        name = (spec.query or "Recherche")[:40]
         if any(w["spec"] == spec for w in await self.db.watches(chat_id)):
             await self.app.bot.send_message(chat_id, "🔔 Tu as déjà exactement cette alerte. Voir /watches")
             return
@@ -480,9 +476,7 @@ class HunterBot:
         await self._reply(
             update,
             "🔎 <b>Nouvelle chasse</b>\n\nQue cherches-tu ? Écris un produit, une marque, un modèle…\n"
-            "<i>ex : « ps5 », « veste arc'teryx beta », « mac mini m2 », « lot lego »</i>\n\n"
-            "…ou choisis une niche entière :",
-            reply_markup=v.wizard_niches(list(self.sv.niches)),
+            "<i>ex : « ps5 », « veste arc'teryx beta », « mac mini m2 », « lot lego »</i>",
         )
         return Q_QUERY
 
@@ -495,15 +489,6 @@ class HunterBot:
             return ConversationHandler.END
         draft.query = text[:80]
         await update.message.reply_text("💶 Budget maximum ? (ou écris un montant)", reply_markup=v.wizard_budget())
-        return Q_BUDGET
-
-    async def wiz_niche(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-        draft: SearchSpec = context.user_data["draft"]
-        draft.niche_id = update.callback_query.data.split(":", 2)[2]
-        niche = self.sv.niches.get(draft.niche_id)
-        await self._answer(update)
-        await self._lock(update, f"✅ {niche.label}")
-        await update.effective_chat.send_message("💶 Budget maximum ?", reply_markup=v.wizard_budget())
         return Q_BUDGET
 
     async def wiz_budget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -553,6 +538,9 @@ class HunterBot:
         if awaiting == "analyze":
             await update.message.reply_text("Ce n'est pas un lien d'annonce Vinted (…/items/123…).")
             return
+        if awaiting == "feed":
+            await self._add_brand(chat_id, text)
+            return
         if awaiting == "price":
             await self.price(chat_id, text)
             return
@@ -588,10 +576,6 @@ class HunterBot:
             except (BudgetExceeded, RuntimeError, TimeoutError) as exc:
                 log.warning("intent parsing failed: %s", exc)
         spec.query = (data.get("query") or parsed["query"] or text)[:80]
-        if self.sv.niches.get(data.get("niche_id")):
-            spec.niche_id = data["niche_id"]
-        elif not spec.niche_id and (niche := self.sv.niches.guess(spec.query)):
-            spec.niche_id = niche.id
         spec.price_min = spec.price_min or data.get("price_min") or None
         spec.price_max = spec.price_max or data.get("price_max") or None
         spec.conditions = spec.conditions or sorted(
@@ -605,8 +589,7 @@ class HunterBot:
                      if isinstance(q, dict) and q.get("question") and len(q.get("options") or []) >= 2][:2]
         context.user_data["pending"] = {"spec": spec, "questions": questions, "step": 0,
                                         "watch": bool(data.get("watch") or parsed["watch"])}
-        niche = self.sv.niches.get(spec.niche_id)
-        understood = f"🧭 J'ai compris : <b>{v.e(spec.describe())}</b>" + (f" · {v.e(niche.label)}" if niche else "")
+        understood = f"🧭 J'ai compris : <b>{v.e(spec.describe())}</b>"
         try:
             await thinking.edit_text(understood)
         except TelegramError:
@@ -728,45 +711,56 @@ class HunterBot:
 
     async def on_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         action = update.callback_query.data.split(":")[1]
-        handler = {"niches": self.show_niches, "watches": self.show_watches, "analyze": self.cmd_analyze,
-                   "help": self.show_help, "study": self.show_study,
+        handler = {"feeds": self.show_feeds, "niches": self.show_feeds, "watches": self.show_watches, "analyze": self.cmd_analyze,
+                   "help": self.show_help, "study": self.show_feeds,
                    "price": self.cmd_price, "stats": self.show_stats, "top": self.show_top,
                    "pf": self.show_portfolio, "settings": self.show_settings}.get(action)
         if handler:
             context.args = []
             await handler(update, context)
 
-    async def _enable_default_niches(self, chat_id: int) -> None:
-        for niche in self.sv.niches:
-            if niche.enabled_by_default and not await self.db.niche_watch(chat_id, niche.id):
-                await self.db.add_watch(chat_id, "niche", niche.name, SearchSpec(niche_id=niche.id))
+    async def _enable_default_feeds(self, chat_id: int) -> None:
+        for name, spec, score in feeds.defaults():
+            await self.db.add_feed(chat_id, name, spec, score)
 
-    async def _niche_screen(self, chat_id: int) -> tuple[str, v.Kb]:
-        active = {w["niche_id"] for w in await self.db.watches(chat_id) if w["kind"] == "niche" and w["active"]}
-        return v.niches_view(list(self.sv.niches), active)
+    async def _feeds(self, chat_id: int) -> list[dict]:
+        rows = [w for w in await self.db.watches(chat_id) if w["kind"] == "feed"]
+        return sorted(rows, key=lambda w: (not w["active"], -(w["score"] or 0)))
 
-    async def show_niches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        text, kb = await self._niche_screen(update.effective_chat.id)
+    async def show_feeds(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        text, kb = v.feeds_view(await self._feeds(update.effective_chat.id), self.hunter.pricer)
         await self._reply(update, text, reply_markup=kb)
 
-    async def on_niche(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def on_feed(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
         chat_id = update.effective_chat.id
         _, action, arg = q.data.split(":", 2)
-        targets = [self.sv.niches.get(arg)] if action == "t" else list(self.sv.niches)
-        for niche in filter(None, targets):
-            w = await self.db.niche_watch(chat_id, niche.id)
-            want = (not (w and w["active"])) if action == "t" else arg == "1"
-            if w:
-                await self.db.set_watch_active(w["id"], want)
-            elif want:
-                await self.db.add_watch(chat_id, "niche", niche.name, SearchSpec(niche_id=niche.id))
+        if action == "add":
+            await self._answer(update)
+            context.user_data["awaiting"] = "feed"
+            await q.message.reply_text("➕ Quelle marque surveiller ? <i>(ex : Mammut, Sézane, Rolex)</i>")
+            return
+        for w in await self._feeds(chat_id):
+            if str(w["id"]) == arg:
+                await self.db.set_watch_active(w["id"], not w["active"])
         await self._answer(update, "Mis à jour")
-        text, kb = await self._niche_screen(chat_id)
+        text, kb = v.feeds_view(await self._feeds(chat_id), self.hunter.pricer)
         try:
             await q.message.edit_text(text, reply_markup=kb)
         except BadRequest:
             pass
+
+    async def _add_brand(self, chat_id: int, text: str) -> None:
+        name, spec, score = feeds.brand_feed(text.strip()[:40])
+        mine = await self._feeds(chat_id)
+        if any(w["name"].lower() == name.lower() for w in mine):
+            await self.app.bot.send_message(chat_id, f"📡 {v.e(name)} est déjà surveillée.")
+        elif len(mine) >= feeds.MAX_FEEDS:
+            await self.app.bot.send_message(chat_id, f"📡 {feeds.MAX_FEEDS} fils au maximum, sinon chacun est lu trop rarement.")
+        else:
+            await self.db.add_feed(chat_id, name, spec, score)
+            await self.app.bot.send_message(chat_id, f"📡 Je surveille maintenant <b>{v.e(name)}</b>. Si elle ne rapporte rien, "
+                                                     "elle sera lue de moins en moins souvent.")
 
     async def show_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text, kb = v.watches_view(await self.db.watches(update.effective_chat.id), self.sv.vinted)
@@ -829,16 +823,6 @@ class HunterBot:
             await q.message.edit_text(text, reply_markup=kb)
         except BadRequest:
             pass
-
-    async def show_study(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        from ..study import format_study, niche_study
-
-        msg = await self._reply(update, "📊 Analyse de la base de données…")
-        study = await niche_study(self.db, self.sv.niches)
-        try:
-            await msg.edit_text(format_study(study))
-        except TelegramError:
-            await update.effective_chat.send_message(format_study(study))
 
     async def show_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._reply(update, v.HELP_INTRO, reply_markup=v.help_keyboard())

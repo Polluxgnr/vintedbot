@@ -16,7 +16,9 @@ import json
 from datetime import datetime, timezone
 import re
 import logging
+import math
 import statistics
+import sys
 import time
 import zlib
 from collections import defaultdict
@@ -24,15 +26,18 @@ from typing import Awaitable, Callable
 
 from .ai.cascade import AICascade
 from .ai.llm import BudgetExceeded
-from .config import RuntimeSettings, Settings
+from .config import ROOT, RuntimeSettings, Settings
 from .db import Database
 from .criteria import is_precise, mismatch, unknowns
 from .inspection import inspect_listing
 from .market import estimate, robust_center
-from .models import AIVerdict, Condition, Deal, Listing, MarketCheck, SearchSpec, WardrobeCheck
+from .models import AIVerdict, Condition, Deal, Listing, MarketCheck, SearchSpec, Valuation, WardrobeCheck
 from .niches import STOPWORDS, Niche, NicheCatalog, RefModel, normalize, signature_key
 from .scoring import AI_PENDING, NEW_CONDITIONS, build_deal, gate_fails, is_alert_worthy, radar_worthy, reference_of, reject_reason
+from . import feeds
 from .lang import detect
+from .pricer import Pricer
+from .pricer import words as pricer_words
 from .translate import FreeTranslator
 from .vinted.client import VintedClient, VintedUnavailable
 
@@ -62,14 +67,16 @@ class Hunter:
         self.ai = ai
         self.translator = FreeTranslator()
         self.niches = niches
-        self._query_cursor: dict[int, int] = defaultdict(int)
         self._last_run: dict[int, float] = {}
         self._near_miss: dict[int, tuple[int, int]] = {}   # listing -> (chat, watch) to re-alert on price drops
         self._last_tracker = 0.0
+        self._last_training = -1e9
         self._block_saved: dict = {}
+        self.pricer = Pricer.load(settings.pricer_path)
+        self._pricer_read = time.time()
+        self._training: asyncio.subprocess.Process | None = None
         self._market_cache: dict[str, tuple[float, list, dict | None]] = {}
         self._block_saved_at = -1e9
-        self._yield: dict[int, float] = {}                 # watch -> recent good-deal yield (EWMA)
         self._last_cleanup = 0.0
         self._interactive = 0
         self._clock: list[tuple[int, float]] = []          # (listing id, publication timestamp) samples
@@ -99,6 +106,7 @@ class Hunter:
     def _identify(self, listing: Listing, niche: Niche | None) -> Listing:
         # A listing the niche rejects (cover, empty box, stand...) must never feed a model's price memory:
         # 126 PS5 accessories at ~30 € once dragged the "PS5" comparables down to 30 €.
+        niche = niche or self._niche_of(listing)
         excluded = niche is not None and niche.excluded_by(normalize(listing.title)) is not None
         ref = niche.identify(listing.title, listing.description, listing.price) if niche and not excluded else None
         if ref and listing.price < ref.resale * MODEL_PRICE_FLOOR:
@@ -126,8 +134,31 @@ class Hunter:
         self._market_cache[key] = (time.monotonic(), history, sales)
         return history, sales
 
+    def _with_learned(self, listing: Listing, v: Valuation, modelled: bool) -> Valuation:
+        """Marry the catalogue estimate with the learned one. Purchases rely on the lower of the two: on sales kept
+        out of the training, that halves the serious overestimates."""
+        e = self.pricer.estimate(listing.title, listing.brand) if self.pricer else None
+        if not e:
+            return v
+        factor = listing.condition.value_factor
+        value, source = round(e.value * factor, 2), {"mots du titre": round(e.value * factor, 2)}
+        if modelled and v.fair_value:
+            fair = round(math.sqrt(v.fair_value * value), 2)
+            gap = abs(math.log(value / v.fair_value))
+            dist = [round(q * fair / v.fair_value, 2) for q in v.dist]
+            return v.model_copy(update={"fair_value": fair, "safe_value": min(v.fair_value, value), "learned": e.known,
+                                        "low": min(v.low or fair, fair), "high": max(v.high or fair, fair), "dist": dist,
+                                        "confidence": round(v.confidence * max(0.4, 1 - 0.5 * gap), 2),
+                                        "sources": {**v.sources, **source}})
+        if not e.known:
+            return v
+        dist = [round(q * factor, 2) for q in e.dist]
+        return v.model_copy(update={"fair_value": value, "safe_value": value, "learned": True, "low": dist[4], "high": dist[14],
+                                    "dist": dist, "confidence": round(1 - 1.2 * e.sigma, 2), "sources": source})
+
     async def _value(self, listing: Listing, niche: Niche | None, rs: RuntimeSettings, spec: SearchSpec | None,
                      verdict: AIVerdict | None, pool: Pool | None = None) -> Deal:
+        niche = niche or self.niches.get(listing.niche_id)
         ref = None
         if niche and listing.model_key and listing.model_key.startswith(f"{niche.id}:"):
             key = listing.model_key.split(":", 1)[1]
@@ -152,6 +183,7 @@ class Hunter:
         valuation = estimate(listing.condition, reference=reference, comps=comps,
                              ai_estimate=ai_estimate, ai_weight=ai_weight, new_price=new_price,
                              sold=sales["prices"] if sales else None)
+        valuation = self._with_learned(listing, valuation, bool(ref))
         # A real bargain is rare. New Balance 9060 "new" at 45-65 € in every size are a counterfeit flood, not deals.
         is_new = listing.condition in NEW_CONDITIONS
         peers = [p / c.value_factor for i, p, c in history if i != listing.id and (c in NEW_CONDITIONS) == is_new]
@@ -186,10 +218,11 @@ class Hunter:
         listings = [self._identify(l, niche) for l in listings]
         await self._date_listings(listings)                           # age of every listing (id clock)
         await self.db.upsert_listings(listings)                       # market memory, free
-        await self.db.track(listings)                                 # sales database
+        known = {l.id for l in listings if self.pricer and (e := self.pricer.estimate(l.title, l.brand)) and e.known}
+        await self.db.track(listings, also=known)                     # sales database: what teaches the prices
 
         # ---- tier 0
-        survivors = [l for l in listings if not reject_reason(l, niche, spec)]
+        survivors = [l for l in listings if not reject_reason(l, niche or self.niches.get(l.niche_id), spec)]
         if not survivors:
             return []
 
@@ -227,7 +260,7 @@ class Hunter:
         # Persist what the item pages taught us (description, all photos, seller, publication date).
         await self.db.upsert_listings([l for l in enriched if l.details_loaded])
         # Items revealed as junk by their description are dropped here (still free)
-        enriched = [l for l in enriched if not reject_reason(l, niche, spec)]
+        enriched = [l for l in enriched if not reject_reason(l, niche or self.niches.get(l.niche_id), spec)]
 
         verdicts: dict[int, AIVerdict] = {l.id: cached[l.id] for l in enriched if cached.get(l.id)}
         if not self.ai.enabled:
@@ -392,10 +425,16 @@ class Hunter:
 
         2 requests. This is the evidence behind a pépite: "cheapest of 14 identical listings, 40 % under median".
         """
+        niche = niche or self.niches.get(deal.listing.niche_id)
         ref = reference_of(deal, niche)
-        if not ref:
+        mine_words: list[str] = []
+        if ref:
+            query = ref.name.split("(")[0].split("/")[0].strip()
+        elif deal.valuation.learned and self.pricer:
+            mine_words = self.pricer.key_words(deal.listing.title, deal.listing.brand)
+            query = " ".join([*pricer_words(deal.listing.brand or "")[:2], *mine_words])
+        if not ref and len(mine_words) < 2:
             return self._gate(deal, niche, rs, spec)
-        query = ref.name.split("(")[0].split("/")[0].strip()
         found: dict[int, Listing] = {}
         for order in ("relevance",):          # cheapest identical listings are ranked locally below
             try:
@@ -404,8 +443,14 @@ class Hunter:
             except VintedUnavailable:
                 break
         same = [self._identify(l, niche) for l in found.values()]
-        same = [l for l in same if l.model_key == deal.listing.model_key and l.id != deal.listing.id
-                and not reject_reason(l, niche)]
+        def identical(l: Listing) -> bool:
+            if ref:
+                return l.model_key == deal.listing.model_key
+            # No catalogue model: the same key words, and a title worth about the same price.
+            a, b = (self.pricer.estimate(x.title, x.brand) for x in (l, deal.listing)) if self.pricer else (None, None)
+            return set(mine_words) <= set(pricer_words(l.title)) and bool(a and b) and abs(math.log(a.value / b.value)) < 0.35
+
+        same = [l for l in same if l.id != deal.listing.id and identical(l) and not reject_reason(l, niche)]
         await self.db.upsert_listings(same)                 # fresh evidence also feeds future valuations
         await self.db.track(same)
 
@@ -531,8 +576,8 @@ class Hunter:
     async def _hunt(self, spec: SearchSpec, rs: RuntimeSettings, progress: Progress = _noop) -> tuple[list[Deal], Niche | None]:
         if spec.query and is_precise(spec):
             return await self._hunt_precise(spec, rs, progress), None
-        niche = self.niches.get(spec.niche_id) or (self.niches.guess(spec.query) if spec.query else None)
-        queries = [spec.query] if spec.query else (niche.queries[:4] if niche else [])
+        niche = None
+        queries = [spec.query]
         found: dict[int, Listing] = {}
         await progress("🔎 Recherche sur Vinted")
         orders = (("relevance", 1), ("newest_first", 1))
@@ -672,7 +717,7 @@ class Hunter:
             return None
         if not listing.details_loaded:
             listing = await self.vinted.enrich(listing)
-        niche = self.niches.guess(f"{listing.brand or ''} {listing.title}")
+        niche = self._niche_of(listing)
         deals = await self.evaluate([listing], niche=niche, spec=None, rs=rs, mode="full", progress=progress)
         deal = deals[0] if deals else await self._value(self._identify(listing, niche), niche, rs, None, None)
         await progress("📊 Comparaison avec les annonces identiques…")
@@ -692,10 +737,11 @@ class Hunter:
     async def known_price(self, query: str, rs: RuntimeSettings) -> dict | None:
         """What the database already knows about a product, without asking Vinted: sale price per condition and the
         most to pay for a purchase that keeps the pépite rules."""
-        niche = self.niches.guess(query)
+        niche = next((n for n in self.niches if n.identify(query)), None)
         ref = niche.identify(query) if niche else None
         if not niche or not ref:
-            return None
+            e = self.pricer.estimate(query, None) if self.pricer else None
+            return {"range": (e.dist[3], e.value, e.dist[15]), "sure": e.known} if e and e.sigma < 0.6 else None
         history, sales = await self._market(f"{niche.id}:{ref.key}")
         rows = {}
         for cond in (Condition.NEW, Condition.VERY_GOOD, Condition.GOOD):
@@ -723,7 +769,7 @@ class Hunter:
         for order, page in (("relevance", 1), ("relevance", 2), ("newest_first", 1)):
             for l in await self.vinted.search(SearchSpec(query=query), order=order, page=page):
                 found.setdefault(l.id, l)
-        niche = self.niches.guess(query)
+        niche = next((n for n in self.niches if n.identify(query)), None)
         listings = [self._identify(l, niche) for l in found.values()]
         await self.db.upsert_listings(listings)
         listings = [l for l in listings if not reject_reason(l, niche)]
@@ -754,26 +800,14 @@ class Hunter:
     # ============================================================ continuous watching
     async def run_watch(self, watch: dict, notify: Notify) -> int:
         spec: SearchSpec = watch["spec"]
-        niche = self.niches.get(spec.niche_id)
+        niche = None                           # a feed mixes products: each listing finds its own family
         chat_id = watch["chat_id"]
         rs = await self.db.runtime_settings(chat_id)
-        if watch["kind"] != "niche" and spec.query and is_precise(spec):
+        if watch["kind"] != "feed" and spec.query and is_precise(spec):
             return await self._run_precise(watch, rs, notify)
 
-        if watch["kind"] == "niche" and niche:
-            cycle = self._query_cursor[watch["id"]]
-            self._query_cursor[watch["id"]] += 1
-            if niche.feed_catalogs and cycle % 2 == 0:
-                # Sniper feed: the newest listings of the whole category, every model at once.
-                sub = spec.model_copy(update={"query": "", "catalog_ids": niche.feed_catalogs,
-                                              "price_min": spec.price_min or niche.price_min})
-            else:
-                queries = niche.search_queries
-                sub = spec.model_copy(update={"query": queries[(cycle // 2 if niche.feed_catalogs else cycle)
-                                                               % len(queries)]})
-        else:
-            sub = spec
-        if watch["kind"] == "niche" and rs.quality_mode and spec.goal != "personal" and not sub.conditions:
+        sub = spec
+        if watch["kind"] == "feed" and rs.quality_mode:
             # Quality mode only alerts on new items: ask Vinted for those directly, every request counts.
             sub = sub.model_copy(update={"conditions": [Condition.NEW_WITH_TAGS, Condition.NEW]})
 
@@ -804,21 +838,25 @@ class Hunter:
             if listings:
                 await self.db.mark_watch_seen(watch["id"], [(marker, 0), *((l.id, l.price) for l in fresh)])
             await self.db.touch_watch(watch["id"], 0)
+            if watch["kind"] == "feed" and not seeding:
+                await self.db.score_feed(watch["id"], feeds.new_score(watch["score"], 0))
             return 0
 
         pool = self.query_pool(listings, sub.query, niche, spec)
         deals = await self.evaluate(fresh, niche=niche, spec=spec, rs=rs, mode="watch", pool=pool)
         await self.db.save_radar([d for d in deals if radar_worthy(d)])
-        floor = max((niche and niche.min_profit) or 0, rs.min_profit_eur)
+        floor = rs.min_profit_eur
+        if watch["kind"] == "feed":
+            await self.db.score_feed(watch["id"], feeds.new_score(watch["score"], sum(
+                d.profit or 0 for d in deals if not [f for f in gate_fails(d, self.niches.get(d.listing.niche_id), rs, spec,
+                                                                           require_market=False) if f != AI_PENDING])))
         waiting = {d.listing.id for d in deals if not d.listing.details_loaded and (d.profit or 0) >= floor}
         hits = verified = 0
         muted = await self.db.muted(chat_id)
         for d in deals:
             if d.listing.id in known:
                 d.flags.append("baisse_prix")
-            unknown = d.listing.model_key is None or d.listing.model_key.startswith("sig:")
-            if watch["kind"] == "niche" and unknown and not (d.verdict and d.verdict.tier >= 2 and d.verdict.relevant):
-                continue   # niche feeds drift (cardigans in "outdoor", games in "consoles"): no model, no alert
+            niche = self.niches.get(d.listing.niche_id)
             if d.listing.model_key in muted:
                 continue
             if d.listing.id not in known and await self.db.was_alerted(d.listing.id, chat_id):
@@ -851,35 +889,47 @@ class Hunter:
         await self.db.touch_watch(watch["id"], hits)
         return hits
 
-    def _interval(self, watch_id: int) -> float:
-        """Adaptive polling: a niche that keeps producing good deals is polled up to 2x more often,
-        one that produced nothing for a while up to 2x less (the Vinted request budget goes where the money is)."""
-        y = self._yield.get(watch_id, 1.0)
-        return self.s.watch_interval_s * (0.5 if y >= 2 else 0.75 if y >= 0.8 else 1.0 if y >= 0.2 else 2.0)
+    async def _due(self) -> list[dict]:
+        """The user's own alerts that are due, then the single feed with the most to win right now."""
+        watches = await self.db.watches(active_only=True)
+        now = time.monotonic()
+        mine = [w for w in watches if w["kind"] != "feed" and now - self._last_run.get(w["id"], -1e9) >= self.s.watch_interval_s]
+        ready = [w for w in watches if w["kind"] == "feed" and now - self._last_run.get(w["id"], -1e9) >= self.s.watch_interval_s]
+        return sorted(mine, key=lambda w: self._last_run.get(w["id"], -1e9)) + sorted(ready, key=feeds.urgency, reverse=True)[:1]
 
-    async def _radar_count(self) -> int:
-        row = await self.db._one("SELECT COUNT(*) AS n FROM radar")
-        return row["n"] if row else 0
+    async def _maybe_train(self) -> None:
+        """Rebuild the learned prices once a day, in another process (it needs a minute of CPU), then reload them."""
+        path = self.s.pricer_path
+        if self._training:
+            if self._training.returncode is None:
+                return
+            self._training = None
+        if path.exists() and path.stat().st_mtime > self._pricer_read:
+            self._pricer_read = time.time()
+            self.pricer = Pricer.load(path) or self.pricer
+            log.info("learned prices reloaded: %s words", len(self.pricer.weights) if self.pricer else 0)
+        if (not path.exists() or time.time() - path.stat().st_mtime > 86400) and time.monotonic() - self._last_training > 21600:
+            self._last_training = time.monotonic()
+            if await self.db.price_book_grew(path.stat().st_mtime if path.exists() else 0):
+                low = {"creationflags": 0x00004000 | 0x08000000} if sys.platform == "win32" else {}   # low priority, no window
+                self._training = await asyncio.create_subprocess_exec(sys.executable, "-m", "vinted_hunter", "train",
+                                                                      cwd=ROOT, **low)
 
     def _harvest_jobs(self):
-        """Endless crawl plan over EVERY niche and model: cheapest first (where mispricings are), then relevance,
-        then deeper pages. Only feeds the database (prices, sales tracking) - no AI, no alerts."""
+        """Endless plan of deeper pages of the feeds, only to feed the price book: no AI, no alerts."""
         while True:
-            # No "price_low_to_high": Vinted ignores the search text with that sort (it would crawl junk).
-            for order, page in (("relevance", 1), ("newest_first", 1), ("relevance", 2), ("newest_first", 2),
-                                ("relevance", 3), ("price_high_to_low", 1)):
-                for niche in self.niches:
-                    for query in niche.search_queries:
-                        yield niche, query, order, page
+            for order, page in (("relevance", 1), ("relevance", 2), ("newest_first", 2), ("relevance", 3)):
+                for name, spec, _ in feeds.defaults():
+                    yield name, spec, order, page
 
     async def harvest_step(self) -> int:
         """One request of database growth. Returns the number of listings never seen before."""
-        niche, query, order, page = next(self._harvest)
-        listings = await self.vinted.search(SearchSpec(query=query), order=order, page=page)
+        name, spec, order, page = next(self._harvest)
+        listings = await self.vinted.search(spec, order=order, page=page)
         if not listings:
             return 0
         known = await self.db.known_prices([l.id for l in listings])
-        listings = [self._identify(l, niche) for l in listings]
+        listings = [self._identify(l, None) for l in listings]
         await self.db.upsert_listings(listings)
         await self.db.track(listings)
         new = sum(1 for l in listings if l.id not in known)
@@ -887,7 +937,7 @@ class Hunter:
         self._harvest_steps += 1
         if self._harvest_steps % 50 == 0:
             log.info("harvester: %s steps, %s new listings stored (last: %s / %s p%s)",
-                     self._harvest_steps, self.harvested, niche.id, query, page)
+                     self._harvest_steps, self.harvested, name, order, page)
         return new
 
     async def run_tracker(self, notify: Notify, batch: int = 6) -> int:
@@ -974,6 +1024,7 @@ class Hunter:
                 except Exception:
                     log.exception("calibration failed")
             await self._health(status)
+            await self._maybe_train()
             for chat_id, deal in await self.db.unsent():
                 await notify(chat_id, deal)
             if self.vinted.circuit_open:
@@ -982,26 +1033,14 @@ class Hunter:
             await self._maybe_track(notify)
             ran_watch = False
             try:
-                watches = await self.db.watches(active_only=True)
-                # The user's own alerts first, then the niches waiting longest, sooner when they have been paying off.
-                now = time.monotonic()
-                watches.sort(key=lambda w: (w["kind"] == "niche", -(now - self._last_run.get(w["id"], now - 86400))
-                                            * min(2.0, max(0.5, self._yield.get(w["id"], 1.0)))))
-                for w in watches:
-                    if self._interactive:
-                        break
-                    if time.monotonic() - self._last_run.get(w["id"], -1e9) < self._interval(w["id"]):
-                        continue
-                    if not self.vinted.has_budget(self.s.background_share):
+                for w in await self._due():
+                    if self._interactive or not self.vinted.has_budget(self.s.background_share):
                         break                                # the rest of the hour belongs to the user's searches
                     self._last_run[w["id"]] = time.monotonic()
-                    await self._maybe_track(notify)          # a full pass over 19 niches is long: don't starve it
+                    await self._maybe_track(notify)          # a long pass must not starve the sales database
                     ran_watch = True
                     try:
-                        before = await self._radar_count()
                         hits = await self.run_watch(w, notify)
-                        found = await self._radar_count() - before + 3 * hits
-                        self._yield[w["id"]] = 0.7 * self._yield.get(w["id"], 1.0) + 0.3 * found
                         if hits:
                             log.info("watch %s (%s): %s alert(s)", w["id"], w["name"], hits)
                     except VintedUnavailable as exc:
