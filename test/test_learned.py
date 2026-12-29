@@ -113,3 +113,9 @@ async def test_sale_reaches_the_training_set(tmp_path):
         assert await db.price_book() == [("Switch OLED", None, 180.0, 2, True)]
     finally:
         await db.close()
+
+
+def test_brand_is_deduced_from_a_question(pricer):
+    assert pricer.guess_brand("manteau hiver") == "zorblax" and pricer.guess_brand("qwerty") is None
+    guessed = pricer.estimate("manteau hiver", pricer.guess_brand("manteau hiver"))
+    assert abs(guessed.value - 200) < abs(pricer.estimate("manteau hiver", None).value - 200)      # closer to the truth

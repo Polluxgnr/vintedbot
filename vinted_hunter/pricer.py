@@ -58,6 +58,8 @@ class Estimate:
 class Pricer:
     def __init__(self, base: float, sigma_base: float, z: list[float], weights: dict[str, tuple[float, float]], trained_on: int):
         self.base, self.sigma_base, self.z, self.weights, self.trained_on = base, sigma_base, z, weights, trained_on
+        self._brands: dict[str, set[str]] | None = None      # word -> brands that use it
+        self._sizes: dict[str, int] = {}
 
     def estimate(self, title: str, brand: str | None) -> Estimate | None:
         """None when the brand and the words are all new."""
@@ -68,6 +70,30 @@ class Pricer:
         sigma = min(3.0, max(0.05, math.exp(self.sigma_base + sum(s for _, s in found))))
         return Estimate(round(math.exp(log_value), 2), round(sigma, 3),
                         [round(math.exp(log_value + sigma * q), 2) for q in self.z])
+
+    def guess_brand(self, query: str) -> str | None:
+        """The brand a sentence is about ("manette ps5" -> playstation): the one that knows most of its words. Without
+        it, the estimate would be that of an unbranded product."""
+        if self._brands is None:
+            self._brands = {}
+            for f in self.weights:
+                brand, bar, word = f.partition("|")
+                if bar and brand:
+                    self._brands.setdefault(word, set()).add(brand)
+        w = words(query)
+        pairs = [f"{x}_{y}" for x, y in zip(w, w[1:], strict=False)]
+        votes: Counter[str] = Counter()
+        for f in [*dict.fromkeys(w), *pairs]:
+            votes.update(self._brands.get(f, ()))
+        if not votes:
+            return None
+        named = {b for b in votes if set(b.split("_")) <= set(w)}            # a brand written in full wins
+        return max(votes, key=lambda b: (b in named, votes[b], self._known_words(b)))
+
+    def _known_words(self, brand: str) -> int:
+        if brand not in self._sizes:
+            self._sizes[brand] = sum(brand in b for b in (self._brands or {}).values())
+        return self._sizes[brand]
 
     def key_words(self, title: str, brand: str | None, n: int = 3) -> list[str]:
         """The words that make this product's price, in title order: what to search to find the same one."""

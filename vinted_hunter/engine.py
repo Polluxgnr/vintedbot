@@ -740,7 +740,7 @@ class Hunter:
         niche = next((n for n in self.niches if n.identify(query)), None)
         ref = niche.identify(query) if niche else None
         if not niche or not ref:
-            e = self.pricer.estimate(query, None) if self.pricer else None
+            e = self.pricer.estimate(query, self.pricer.guess_brand(query)) if self.pricer else None
             return {"range": (e.dist[3], e.value, e.dist[15]), "sure": e.known} if e and e.sigma < 0.6 else None
         history, sales = await self._market(f"{niche.id}:{ref.key}")
         rows = {}
