@@ -117,5 +117,5 @@ async def test_sale_reaches_the_training_set(tmp_path):
 
 def test_brand_is_deduced_from_a_question(pricer):
     assert pricer.guess_brand("manteau hiver") == "zorblax" and pricer.guess_brand("qwerty") is None
-    guessed = pricer.estimate("manteau hiver", pricer.guess_brand("manteau hiver"))
-    assert abs(guessed.value - 200) < abs(pricer.estimate("manteau hiver", None).value - 200)      # closer to the truth
+    q = "manteau zorblax hiver"
+    assert pricer.estimate(q, None).value < 130 < 190 < pricer.estimate(q, pricer.guess_brand(q)).value
