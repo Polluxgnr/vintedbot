@@ -252,6 +252,8 @@ class Valuation(BaseModel):
     trend_pct: float | None = None     # last 7 days vs last 30 days, asking prices of this model
     dist: list[float] = Field(default_factory=list)   # 5 %..95 % quantiles of what this item sold for
     dist_n: int = 0                    # real sales behind it
+    safe_value: float | None = None      # lower of the two estimates (catalogue, learned words): what purchases rely on
+    learned: bool = False                # the learned prices know this kind of product well
     crowd: float | None = None           # share of this model's listings (new vs new, used vs used) at this price or less
     resale_chance: float | None = None   # share of past sales that would have made this purchase profitable
     learned_n: int = 0                 # observations behind the learned reference price
@@ -308,7 +310,7 @@ class SearchSpec(BaseModel):
     prefer: list[str] = Field(default_factory=list)     # details sellers often omit: flagged when absent
 
     def describe(self) -> str:
-        parts = [f"« {self.query} »" if self.query else "niche"]
+        parts = [f"« {self.query} »" if self.query else "tout"]
         if self.kind == "book":
             parts.insert(0, "livre")
         if self.price_min:
