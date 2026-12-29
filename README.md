@@ -36,8 +36,8 @@ Le PC doit rester allumé (Paramètres → Système → Alimentation → Veille 
 ## What it scans
 
 - **Where:** vinted.fr (configurable with `VINTED_DOMAIN`). It reads the same server-rendered search and item pages a browser gets, because Vinted retired its public catalog JSON endpoint.
-- **What:** 19 niches with about 290 reference models (`config/niches.yaml`). Each niche has 8–18 search queries that rotate, newest listings first, about 46 listings per page.
-- **How much:** at most 150 requests per hour (up to about 90 listings per search page). Productive niches are polled more often (adaptive scheduling) and idle ones less.
+- **What:** two things. Your own alerts, then **feeds**: the newest listings of a brand or of a Vinted category (`vinted_hunter/feeds.py`). There are no fixed niches any more.
+- **How much:** at most 150 requests per hour, up to about 90 listings each. Your alerts come first. The next request then goes to the feed with the most to win: its profit per request so far, times the time since its last visit. A feed that never pays fades out.
 - **What it keeps:** every listing is stored as a price observation (the market memory), and listings matched to a catalog model enter the sales database.
 
 ## How it decides: the cost cascade
@@ -83,11 +83,12 @@ Every card says what blocked it (🚫), and 🔍 *Détail du calcul* shows each 
 
 ## Database that grows and learns
 
-- **Harvester:** every request not needed for the live feeds crawls all 18 niches and ~260 catalog models (cheapest first, several pages). Everything goes into price memory and sales tracking, at no AI cost. For a one-off big run, use `python -m vinted_hunter harvest --minutes 60` (stop the bot first so they don't share the request budget).
+- **Harvester:** requests left over read deeper pages of the feeds, only to learn prices. For a one-off run: `python -m vinted_hunter harvest --minutes 60`.
 - **Valuation:** real sales count one each, all asking prices together count as 8 sales (at 88 %, the measured gap between asking and selling), and the catalogue seed price as 2. Backtested by leave-one-out on about 2,600 tracked sales: typical error 22 % (28 % before), overestimates above 25 % down from 38 % to about 26 % of the cases.
 - **Chance of profit:** share of past sales of the model that would have covered your total cost. A pépite needs 80 %. In the backtest, "90 %" came true 90 % of the time.
 - **Rarity:** a price shared by more than 10 % of the model's listings is the going rate or a counterfeit flood (New Balance 9060 "new" at 45-65 € in every size), never a pépite.
-- **Niche study:** `/etude` in Telegram, or `python -m vinted_hunter study --json study.json`. It ranks niches and models by opportunity: deals per day × typical profit, weighted by fake risk and price homogeneity. Each model is measured against its own observed market.
+- **Learned prices** (`vinted_hunter/pricer.py`): what each word of a title is worth, brand by brand, learned from every listing read and, six times more strongly, from real sales. No handwritten rule: it found on its own that a PS5 controller is worth 38 € and a KitchenAid kettle 45 €. It also learns how wrong it usually is, and stays silent on products it does not know. Rebuilt once a day in a separate low-priority process, or with `python -m vinted_hunter train`.
+- **Two estimates must agree.** On 4,143 sales kept out of the training, overestimates above 25 % were 25 % of the cases with the catalogue alone, 22 % with the learned prices alone, and 14 % when buying on the lower of the two.
 
 ## Sales database
 
@@ -107,24 +108,9 @@ Every good deal seen is stored, not only the pépites. Requirements: an identifi
 - filter by niche;
 - open any line as a full card.
 
-## Niches
+## Product knowledge
 
-| Niche | Highlights |
-|---|---|
-| 🖥️ Mini PC & homelab | Mac mini M1/M2/M4, NUC, ThinkCentre Tiny, EliteDesk Mini, Raspberry Pi 5, Jetson, Synology |
-| 💻 PC hardware | RTX 3060→4090, RX 6800/7800, Ryzen X3D, ThinkPad X1, XPS |
-| 📱 Android smartphones | Galaxy S23/S24/Ultra, Z Flip/Fold, Pixel 7–9 |
-| 🍏 Apple | AirPods, iPad, MacBook, iPhone, Apple Watch |
-| 💎 Luxury | LV, Hermès, Chanel, Dior, Goyard, Celine, Prada, Gucci |
-| 🎮 Consoles · 👾 Retro gaming · ⚡ Pokémon/TCG · 🧱 LEGO | |
-| 👟 Sneakers · 🏔️ Outdoor · 🧥 Streetwear · ⚽ Football shirts | |
-| 📷 Film cameras · 📸 Digital cameras · ⌚ Watches · 🏠 Home premium | |
-| 🎧 Audio & speakers | Sony XM4/XM5, Bose, AirPods Max, Sonos Era/Five/Move/Arc, Marshall Stanmore/Woburn, B&O, JBL Boombox/PartyBox, Devialet, KEF |
-| 📽 Projectors | Epson EH-TW, BenQ W2700/TK850, XGIMI Halo/Horizon/MoGo, Samsung Freestyle, Nebula, Dangbei |
-
-Every card shows **🔎 Avant d'acheter**: the 2–3 checks that prove this kind of item is genuine and working (serial number, IMEI, shutter count, projected image…).
-
-Resale prices are seeds; live comparables and real sales take over as data accumulates. Edit the YAML freely.
+`config/niches.yaml` no longer decides what is watched. It describes about 300 well-known products: name, starting price, parts that may be missing, checks before buying, counterfeit risk. Each listing finds its own family. A product that is not in it can still be valued by the learned prices.
 
 ## Telegram
 
@@ -133,7 +119,8 @@ Resale prices are seeds; live comparables and real sales take over as data accum
 - **/hunt:** guided search in 2 steps.
 - **/top:** the sortable radar.
 - **/price:** market prices by condition, plus real sales. When Vinted refuses the bot, it answers from its own database with the most to pay.
-- **/niches, /watches, /portfolio, /stats, /settings.**
+- **/fils:** what the bot watches on its own, with the profit per reading. Add a brand or pause one.
+- **/watches, /portfolio, /stats, /settings.**
 - **/aide:** how the price estimate, confidence, score, seller trust, pépites, the sales database and the AI cascade work.
 - **Daily digest** at 9:00.
 

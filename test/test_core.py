@@ -380,7 +380,7 @@ def test_pepite_generic_model_and_fake_niche_blocked():
     street = CATALOG.get("streetwear_designer")
     l = make("Stone Island polo", 20, model_key="streetwear_designer:stone_other", details_loaded=True)
     d = build_deal(l, estimate(l.condition, reference=70), street, rs)
-    assert "modèle pas identifié précisément" in gate_fails(d, street, rs, require_market=False)
+    assert "produit que je connais mal" in gate_fails(d, street, rs, require_market=False)
     lux = CATALOG.get("luxury")
     l2 = make("Louis Vuitton Neverfull MM", 300, model_key="luxury:lv_neverfull", details_loaded=True)
     d2 = build_deal(l2, estimate(l2.condition, reference=900), lux, rs)

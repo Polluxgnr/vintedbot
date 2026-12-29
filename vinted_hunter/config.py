@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     # Kept outside the project on purpose: a live SQLite file inside a synced
     # folder (Google Drive, OneDrive...) gets locked or corrupted by the sync client.
     db_path: Path = Path.home() / ".vinted_hunter" / "hunter.db"
+    pricer_path: Path = Path.home() / ".vinted_hunter" / "prices.json"      # learned prices, rebuilt by `train`
     niches_file: Path = ROOT / "config" / "niches.yaml"
 
     # --- Engine --------------------------------------------------------------

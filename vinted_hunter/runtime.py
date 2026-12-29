@@ -13,6 +13,7 @@ from .ai.cascade import AICascade
 from .ai.llm import LLM
 from .config import Settings, get_settings
 from .db import Database
+from . import feeds
 from .engine import Hunter
 from .niches import NicheCatalog
 from .vinted.client import VintedClient
@@ -78,5 +79,6 @@ async def build_services(settings: Settings | None = None) -> Services:
     llm = LLM(s.openrouter_api_key, fallbacks=s.fallback_models, spend_today=db.ai_spend_today,
               record_usage=db.record_ai_usage)
     db.ai_available = llm.enabled
+    await db.replace_niches(feeds.defaults())
     hunter = Hunter(s, db, vinted, AICascade(llm, s), niches)
     return Services(s, db, vinted, llm, hunter, niches)

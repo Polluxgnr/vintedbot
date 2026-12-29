@@ -4,7 +4,7 @@
     python -m vinted_hunter hunt "airpods pro 2" --max 120
     python -m vinted_hunter price "contax t2"
     python -m vinted_hunter analyze https://www.vinted.fr/items/123
-    python -m vinted_hunter niches          # list niches
+    python -m vinted_hunter train           # rebuild the learned prices
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 
 from .config import RuntimeSettings, get_settings
 from .models import SearchSpec
+from .pricer import train
 from .runtime import acquire_single_instance, build_services, setup_logging
 from .vinted.client import VintedUnavailable
 
@@ -46,9 +47,8 @@ async def _cli(args: argparse.Namespace) -> None:
 
     try:
         if args.cmd == "hunt":
-            spec = SearchSpec(query=args.query, price_max=args.max, niche_id=args.niche, min_profit=args.profit)
-            deals, niche = await sv.hunter.hunt(spec, rs, progress)
-            print(f"Niche: {niche.label if niche else '-'}")
+            spec = SearchSpec(query=args.query, price_max=args.max, min_profit=args.profit)
+            deals, _ = await sv.hunter.hunt(spec, rs, progress)
             _print_deals(deals)
         elif args.cmd == "price":
             r = await sv.hunter.price_check(args.query)
@@ -60,6 +60,11 @@ async def _cli(args: argparse.Namespace) -> None:
                 print(deal.verdict.model_dump_json(indent=2) if deal.verdict else "")
             else:
                 print("Annonce introuvable")
+        elif args.cmd == "train":
+            rows = await sv.db.price_book()
+            pricer = train(rows)
+            pricer.save(sv.settings.pricer_path)
+            print(f"{len(rows)} annonces, {sum(r[4] for r in rows)} ventes, {len(pricer.weights)} mots appris")
         elif args.cmd == "harvest":
             # Big data run: crawl every niche and model for N minutes, then clean and recalibrate.
             import time
@@ -79,20 +84,6 @@ async def _cli(args: argparse.Namespace) -> None:
                     print(f"  {steps} pages · {new} nouvelles annonces · {left:.0f} min restantes", flush=True)
             print(f"Récolte terminée : {steps} pages, {new} nouvelles annonces.")
             print("Calibration :", await sv.db.calibrate(), "modèles")
-        elif args.cmd == "study":
-            import json
-
-            from .study import format_study, niche_study
-
-            study = await niche_study(sv.db, sv.niches, days=args.days)
-            if args.json:
-                with open(args.json, "w", encoding="utf-8") as fh:
-                    json.dump(study, fh, ensure_ascii=False, indent=1)
-                print("écrit :", args.json)
-            print(format_study(study, top=12))
-        elif args.cmd == "niches":
-            for n in sv.niches:
-                print(f"{n.id:22} {n.label:32} {len(n.queries):>2} requêtes  {len(n.models):>2} modèles  risque={n.authenticity_risk}")
         print(f"\nCoût IA aujourd'hui: {await sv.db.ai_spend_today():.4f}$ · requêtes Vinted: {sv.vinted.requests_made}")
     finally:
         await sv.close()
@@ -107,15 +98,11 @@ def main() -> None:
     h = sub.add_parser("hunt")
     h.add_argument("query")
     h.add_argument("--max", type=float)
-    h.add_argument("--niche")
     h.add_argument("--profit", type=float)
     sub.add_parser("price").add_argument("query")
     sub.add_parser("analyze").add_argument("url")
-    sub.add_parser("niches")
+    sub.add_parser("train")
     sub.add_parser("harvest").add_argument("--minutes", type=float, default=60)
-    st = sub.add_parser("study")
-    st.add_argument("--days", type=int, default=7)
-    st.add_argument("--json")
     args = parser.parse_args()
 
     settings = get_settings()

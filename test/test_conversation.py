@@ -16,7 +16,7 @@ from vinted_hunter.ai.llm import LLM
 from vinted_hunter.config import ROOT, Settings
 from vinted_hunter.db import Database
 from vinted_hunter.engine import Hunter
-from vinted_hunter.models import Condition, Listing, Seller
+from vinted_hunter.models import Condition, Listing, SearchSpec, Seller
 from vinted_hunter.niches import NicheCatalog
 from vinted_hunter.runtime import Services
 from vinted_hunter.vinted.client import VintedUnavailable
@@ -145,6 +145,11 @@ class Chat:
                                                      "chat": {"id": CHAT, "type": "private"}}})
         return "\n".join(self.tg.texts)
 
+    async def tap_then_say(self, label, text):
+        await self.say("/fils")
+        await self.tap(label)
+        return await self.say(text)
+
     async def poll(self):
         """One background pass over the alerts."""
         self.tg.calls.clear()
@@ -156,7 +161,7 @@ class Chat:
 @asynccontextmanager
 async def open_chat(tmp_path, monkeypatch):
     settings = Settings(_env_file=None, telegram_token="1:x", telegram_allowed_chats=str(CHAT), openrouter_api_key="",
-                        db_path=tmp_path / "t.db")
+                        db_path=tmp_path / "t.db", pricer_path=tmp_path / "prices.json")
     db, tg, vinted = Database(settings.db_path), FakeTelegram(), FakeVinted()
     await db.connect()
     db.ai_available = False
@@ -300,7 +305,7 @@ async def test_wizard_does_not_swallow_the_next_button(tmp_path, monkeypatch):
         assert "J'ai compris" in await c.say("pull lacoste moins de 25 €")
 
 
-@pytest.mark.parametrize("command", ["/start", "/niches", "/watches", "/top", "/portfolio", "/stats", "/settings", "/aide", "/etude"])
+@pytest.mark.parametrize("command", ["/start", "/niches", "/watches", "/top", "/portfolio", "/stats", "/settings", "/aide", "/fils"])
 async def test_every_command_answers(tmp_path, monkeypatch, command):
     async with open_chat(tmp_path, monkeypatch) as c:
         out = await c.say(command)
@@ -348,3 +353,36 @@ async def test_blocked_search_still_gives_the_price_to_aim_for(tmp_path, monkeyp
         assert 100 < target < 130                                   # 35 % under ~190 €
         assert "20 ventes suivies" in await c.say("/price switch oled")
         assert "pas encore de prix" in await c.say("/price grille-pain rouge")
+
+
+async def test_feeds_screen_add_and_pause_a_brand(tmp_path, monkeypatch):
+    async with open_chat(tmp_path, monkeypatch) as c:
+        await c.bot._enable_default_feeds(CHAT)
+        out = await c.say("/fils")
+        assert "The North Face" in out and "pas encore lu" in out
+        await c.tap("Ajouter une marque")
+        assert "surveille maintenant Mammut" in await c.say("Mammut")
+        assert "déjà surveillée" in await c.tap_then_say("Ajouter une marque", "mammut")
+        await c.say("/fils")
+        await c.tap("Mammut")
+        [w] = [w for w in await c.db.watches(CHAT) if w["name"] == "Mammut"]
+        assert not w["active"]
+
+
+async def test_bargain_outside_the_catalogue_reaches_telegram(tmp_path, monkeypatch):
+    from vinted_hunter.pricer import train
+    rows = [(f"veste zorblax {x} homme", "Zorblax", p, 2, i % 4 == 0) for i in range(900)
+            for x, p in [(("alpine", 200 + i % 9) if i % 2 else ("legere", 60 + i % 5))]]
+    async with open_chat(tmp_path, monkeypatch) as c:
+        c.hunter.pricer = train(rows)
+        await c.db.add_feed(CHAT, "Zorblax", SearchSpec(query="Zorblax", price_min=20), 50)
+        others = [item(100 + i, "Veste Zorblax alpine homme", 195 + i, Condition.NEW, brand="Zorblax") for i in range(9)]
+        c.vinted.shelf = others
+        assert await c.poll() == []                                   # first reading: the backlog
+        c.vinted.shelf = [*others,
+                          item(1, "Veste Zorblax alpine homme", 90, Condition.NEW, brand="Zorblax"),
+                          item(2, "Veste Zorblax legere homme", 40, Condition.NEW, brand="Zorblax")]
+        [card] = await c.poll()                                       # the light one is worth 60: not a bargain
+        assert "PÉPITE" in card and "90 €" in card and "identiques en ligne" in card
+        [feed] = await c.db.watches(CHAT)
+        assert feed["polls"] >= 1 and feed["hits"] == 1

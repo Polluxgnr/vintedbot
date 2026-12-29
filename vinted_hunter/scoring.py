@@ -24,8 +24,7 @@ def reject_reason(listing: Listing, niche: Niche | None, spec: SearchSpec | None
     title = normalize(listing.title)
     if niche and (pattern := niche.excluded_by(title)):
         return f"exclu ({pattern})"
-    price_min = (spec and spec.price_min) or (niche and niche.price_min)
-    price_max = (spec and spec.price_max) or (niche and niche.price_max)
+    price_min, price_max = (spec.price_min, spec.price_max) if spec else (None, None)
     if price_min and listing.price < price_min:
         return "prix sous le minimum"
     if price_max and listing.price > price_max:
@@ -169,7 +168,8 @@ def build_deal(listing: Listing, valuation: Valuation, niche: Niche | None, rs: 
         profit_eur = round(valuation.fair_value * (1 - fee) - cost, 2)
         margin = round(profit_eur / cost * 100, 1)
     chance = chance_above([q * (valuation.fair_value or 0) / raw_value for q in valuation.dist], cost) if raw_value else None
-    valuation = valuation.model_copy(update={"resale_chance": chance})
+    safe = valuation.safe_value * (valuation.fair_value or 0) / raw_value if raw_value and valuation.safe_value else None
+    valuation = valuation.model_copy(update={"resale_chance": chance, "safe_value": safe and round(safe, 2)})
     seller = assess_seller(listing, insp, valuation)
     flags = flags_for(listing, valuation, niche, insp, verdict)
     target = (spec and spec.min_profit) or (niche and niche.min_profit) or rs.min_profit_eur
@@ -201,8 +201,8 @@ def gate_fails(deal: Deal, niche: Niche | None, rs: RuntimeSettings, spec: Searc
     l, v, vr = deal.listing, deal.valuation, deal.verdict
     ref = reference_of(deal, niche)
     ai_identified = bool(vr and vr.tier >= 3 and vr.relevant and vr.model_name)
-    if not (ref and not ref.generic) and not ai_identified:
-        fails.append("modèle pas identifié précisément")
+    if not (ref and not ref.generic) and not v.learned and not ai_identified:
+        fails.append("produit que je connais mal")
     if not l.details_loaded:
         fails.append("description pas encore lue")
     major = [f.label for f in (deal.inspection.defects if deal.inspection else [])
@@ -222,6 +222,9 @@ def gate_fails(deal: Deal, niche: Niche | None, rs: RuntimeSettings, spec: Searc
     min_profit = max((spec and spec.min_profit) or 0, (niche and niche.min_profit) or 0, rs.min_profit_eur)
     if (deal.profit or 0) < min_profit:
         fails.append(f"profit {deal.profit or 0:.0f} € < {min_profit:.0f} €")
+    if v.safe_value and (deal.profit or 0) >= min_profit and discount >= rs.min_discount_pct \
+            and (v.safe_value - deal.landed_cost < min_profit * 0.7 or l.price > v.safe_value * (1.1 - rs.min_discount_pct / 100)):
+        fails.append(f"mes deux cotes ne sont pas d'accord (la plus prudente dit {v.safe_value:.0f} €)")
     if (deal.margin_pct or 0) < rs.min_margin_pct:
         fails.append(f"marge {deal.margin_pct or 0:.0f} % < {rs.min_margin_pct:.0f} %")
     if v.crowd is not None and v.crowd > MAX_CROWD:
@@ -311,7 +314,7 @@ def radar_worthy(deal: Deal) -> bool:
     key = deal.listing.model_key or "sig:"
     return (
         deal.valuation.fair_value is not None and (deal.profit or 0) >= 10 and deal.score >= 45
-        and "prix_suspect" not in deal.flags and not key.startswith("sig:")
+        and "prix_suspect" not in deal.flags and (deal.valuation.learned or not key.startswith("sig:"))
         and not (deal.seller_check and deal.seller_check.level == "risque")
         and not (deal.inspection and deal.inspection.scams)
         and not (deal.verdict and (not deal.verdict.relevant or deal.verdict.recommendation is Recommendation.SKIP))

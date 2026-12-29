@@ -51,6 +51,12 @@ CREATE TABLE IF NOT EXISTS watch_seen (
     PRIMARY KEY (watch_id, listing_id)
 ) WITHOUT ROWID;
 
+-- Training set of the learned prices: one line per listing, kept much longer than the listing itself.
+CREATE TABLE IF NOT EXISTS price_book (
+    listing_id INTEGER PRIMARY KEY, title TEXT NOT NULL, brand TEXT, price REAL NOT NULL, condition INTEGER,
+    sold INTEGER DEFAULT 0, seen_day TEXT
+);
+
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT, niche_id TEXT, spec TEXT,
@@ -122,6 +128,10 @@ class Database:
             if col not in radar_cols:
                 await self._conn.execute(f"ALTER TABLE radar ADD COLUMN {col} {decl}")
         deal_cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(deals)")).fetchall()}
+        watch_cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(watches)")).fetchall()}
+        for col, decl in (("polls", "INTEGER DEFAULT 0"), ("score", "REAL DEFAULT 0")):
+            if col not in watch_cols:
+                await self._conn.execute(f"ALTER TABLE watches ADD COLUMN {col} {decl}")
         if "sent_at" not in deal_cols:
             await self._conn.execute("ALTER TABLE deals ADD COLUMN sent_at TEXT")
             await self._conn.execute("UPDATE deals SET sent_at=alerted_at")
@@ -180,13 +190,17 @@ class Database:
                  l.photos[0] if l.photos else None, l.seller.id,
                  None if (l.model_key or "sig:").startswith("sig:") else l.model_dump_json(), now, now),
             )
+            if l.price >= 3 and l.title:
+                await self.conn.execute(
+                    "INSERT INTO price_book VALUES (?,?,?,?,?,0,?) ON CONFLICT(listing_id) DO UPDATE SET price=excluded.price, "
+                    "seen_day=excluded.seen_day", (l.id, l.title, l.brand, l.price, int(l.condition), now[:10]))
         await self.conn.commit()
 
-    async def track(self, listings: list[Listing], priority: int = 0) -> None:
-        """Start tracking identified (non-signature) listings; raise priority for near misses."""
+    async def track(self, listings: list[Listing], priority: int = 0, also: frozenset[int] | set[int] = frozenset()) -> None:
+        """Follow listings until they sell: catalogue models, and the products in `also` that the learned prices know."""
         now = _now()
         for l in listings:
-            if not l.model_key or l.model_key.startswith("sig:"):
+            if not l.model_key or (l.model_key.startswith("sig:") and l.id not in also):
                 continue
             await self.conn.execute(
                 """INSERT INTO tracking(listing_id, model_key, niche_id, condition, first_price, last_price,
@@ -212,7 +226,13 @@ class Database:
             "UPDATE tracking SET status=?, last_price=COALESCE(?, last_price), last_checked=?, checks=checks+1, "
             "closed_at=CASE WHEN ? IN ('sold','gone') AND closed_at IS NULL THEN ? ELSE closed_at END "
             "WHERE listing_id=?", (status, price, now, status, now, listing_id))
+        if status in ("sold", "gone"):
+            await self.conn.execute("UPDATE price_book SET sold=1, price=COALESCE(?, price) WHERE listing_id=?", (price, listing_id))
         await self.conn.commit()
+
+    async def price_book(self) -> list[tuple[str, str | None, float, int, bool]]:
+        rows = await self._all("SELECT title, brand, price, condition, sold FROM price_book")
+        return [(r["title"], r["brand"], r["price"], r["condition"], bool(r["sold"])) for r in rows]
 
     async def sales(self, model_key: str, days: int = 90) -> dict[str, Any]:
         """Real sales of a model: prices, days-to-sell, sell-through.
@@ -497,6 +517,8 @@ class Database:
         cur = await self.conn.execute("DELETE FROM tracking WHERE status='active' AND last_checked < ? AND priority=0",
                                       (cut(60),))
         out["tracking"] = cur.rowcount
+        cur = await self.conn.execute("DELETE FROM price_book WHERE seen_day < ? AND sold=0", (cut(180)[:10],))
+        out["price_book"] = cur.rowcount
         # Prices of products we could not identify are only compared with this month's searches.
         cur = await self.conn.execute("DELETE FROM price_obs WHERE model_key LIKE 'sig:%' AND observed_at < ?", (cut(30),))
         out["price_obs"] += cur.rowcount
@@ -557,9 +579,30 @@ class Database:
         await self.conn.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
         await self.conn.commit()
 
-    async def niche_watch(self, chat_id: int, niche_id: str) -> dict | None:
-        rows = [w for w in await self.watches(chat_id) if w["kind"] == "niche" and w["niche_id"] == niche_id]
-        return rows[0] if rows else None
+    async def add_feed(self, chat_id: int, name: str, spec: SearchSpec, score: float) -> int:
+        wid = await self.add_watch(chat_id, "feed", name, spec)
+        await self.conn.execute("UPDATE watches SET score=? WHERE id=?", (score, wid))
+        await self.conn.commit()
+        return wid
+
+    async def score_feed(self, watch_id: int, score: float) -> None:
+        await self.conn.execute("UPDATE watches SET score=?, polls=polls+1 WHERE id=?", (score, watch_id))
+        await self.conn.commit()
+
+    async def replace_niches(self, feeds: list[tuple[str, SearchSpec, float]]) -> None:
+        """One-time migration: the 19 fixed niches become brand and category feeds."""
+        chats = {w["chat_id"] for w in await self.watches() if w["kind"] == "niche"}
+        for chat_id in chats:
+            for name, spec, score in feeds:
+                await self.add_feed(chat_id, name, spec, score)
+        await self.conn.execute("DELETE FROM watch_seen WHERE watch_id IN (SELECT id FROM watches WHERE kind='niche')")
+        await self.conn.execute("DELETE FROM watches WHERE kind='niche'")
+        await self.conn.commit()
+
+    async def price_book_grew(self, since: float, by: int = 1500) -> bool:
+        day = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%d")
+        row = await self._one("SELECT COUNT(*) AS n FROM price_book WHERE seen_day>=?", (day,))
+        return bool(row and row["n"] >= by)
 
     async def set_watch_active(self, watch_id: int, active: bool) -> None:
         await self.conn.execute("UPDATE watches SET active=? WHERE id=?", (int(active), watch_id))
