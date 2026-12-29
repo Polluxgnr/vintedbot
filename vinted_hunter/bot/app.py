@@ -33,7 +33,7 @@ from ..config import RuntimeSettings
 from ..models import Condition, Deal, SearchSpec
 from ..config import Settings
 from ..runtime import Services, build_services
-from ..criteria import apply_to_spec, parse_request
+from ..criteria import apply_to_spec, is_precise, parse_request
 from ..vinted.client import VintedUnavailable
 from . import views as v
 
@@ -191,7 +191,9 @@ class HunterBot:
                 Q_BUDGET: [CallbackQueryHandler(self.wiz_budget, pattern=r"^w:b:"),
                            MessageHandler(filters.TEXT & ~filters.COMMAND, self.wiz_budget)],
             },
-            fallbacks=[CommandHandler("cancel", self.wiz_cancel), CommandHandler("start", self.cmd_start)],
+            fallbacks=[CommandHandler("cancel", self.wiz_cancel), CommandHandler("start", self.cmd_start),
+                       MessageHandler(filters.COMMAND, self.wiz_leave), CallbackQueryHandler(self.wiz_leave)],
+            conversation_timeout=300,                  # an abandoned wizard must not swallow later messages
             allow_reentry=True,
         )
         app.add_handler(wizard)
@@ -207,6 +209,7 @@ class HunterBot:
         app.add_handler(CallbackQueryHandler(self.on_menu, pattern=r"^m:"))
         app.add_handler(CallbackQueryHandler(self.on_question, pattern=r"^q:"))
         app.add_handler(CallbackQueryHandler(self.on_watch_last, pattern=r"^sv$"))
+        app.add_handler(CallbackQueryHandler(self.on_go, pattern=r"^go$"))
         app.add_handler(CallbackQueryHandler(self.on_niche, pattern=r"^n:"))
         app.add_handler(CallbackQueryHandler(self.on_watch, pattern=r"^wa:"))
         app.add_handler(CallbackQueryHandler(self.on_deal, pattern=r"^d:"))
@@ -233,9 +236,10 @@ class HunterBot:
             BotCommand("etude", "Étude des niches les plus rentables"),
             BotCommand("menu", "Menu principal"),
         ])
-        app.bot_data["loop"] = asyncio.create_task(self.hunter.run_forever(self.notify))
+        app.bot_data["loop"] = asyncio.create_task(self.hunter.run_forever(self.notify, self.broadcast))
         if app.job_queue:
-            app.job_queue.run_daily(self.daily_digest, time=dtime(hour=9, tzinfo=datetime.now().astimezone().tzinfo))
+            app.job_queue.run_daily(self.daily_digest, time=dtime(hour=9, tzinfo=datetime.now().astimezone().tzinfo),
+                                    job_kwargs={"misfire_grace_time": 12 * 3600})      # PC asleep at 9:00: send it on wake-up
 
     async def _post_shutdown(self, app: Application) -> None:
         if task := app.bot_data.get("loop"):
@@ -251,12 +255,12 @@ class HunterBot:
         allowed = self.sv.settings.allowed_chats | await self.db.owners()
         if chat.id in allowed:
             return
-        if not allowed and update.message and update.message.text and update.message.text.startswith("/start"):
+        if not allowed and chat.type == "private" and update.message and update.message.text and update.message.text.startswith("/start"):
             await self.db.add_owner(chat.id)          # first user claims a fresh bot
             await self._enable_default_niches(chat.id)
             log.info("Chat %s is now the bot owner", chat.id)
             return
-        if update.message:
+        if update.message and chat.type == "private":
             await update.message.reply_text(f"⛔ Bot privé. Ton chat id : <code>{chat.id}</code>")
         raise ApplicationHandlerStop
 
@@ -316,16 +320,31 @@ class HunterBot:
                 use_photo = False
             except (TimedOut, NetworkError) as exc:
                 log.warning("send_deal retry %s: %s", attempt + 1, exc)
+                if attempt == 2:
+                    raise
                 await asyncio.sleep(2 * (attempt + 1))
 
-    async def notify(self, chat_id: int, deal: Deal) -> None:
+    async def notify(self, chat_id: int, deal: Deal) -> bool:
+        """Deliver an alert. False = kept in the outbox and sent later (quiet hours, pause, Telegram unreachable)."""
         rs = await self._rs(chat_id)
         if rs.alerts_paused or datetime.now().hour in rs.quiet_hours:
-            return  # still stored: visible in /top
+            return False
         try:
-            await self.send_deal(chat_id, deal)
-        except TelegramError:
-            log.exception("could not push alert")
+            await self.send_deal(chat_id, deal, personal=bool(deal.alert_name))
+        except BadRequest:
+            log.exception("alert %s refused by Telegram", deal.listing.id)      # retrying would fail the same way
+        except TelegramError as exc:
+            log.warning("alert %s not delivered yet: %s", deal.listing.id, exc)
+            return False
+        await self.db.mark_sent(deal.listing.id, chat_id)
+        return True
+
+    async def broadcast(self, text: str) -> None:
+        for chat_id in await self.db.owners() or self.settings.allowed_chats:
+            try:
+                await self.app.bot.send_message(chat_id, text)
+            except TelegramError as exc:
+                log.warning("status not delivered: %s", exc)
 
     async def _send_results(self, chat_id: int, deals: list[Deal], context: ContextTypes.DEFAULT_TYPE,
                             personal: bool) -> None:
@@ -357,7 +376,12 @@ class HunterBot:
         try:
             deals, niche = await self.hunter.hunt(spec, rs, progress)
         except VintedUnavailable as exc:
-            await status.edit_text(f"⏳ {v.e(exc)} — réessaie dans quelques minutes.")
+            await status.edit_text(
+                f"🔴 {v.e(exc)}.\n\nLa recherche n'a pas pu se faire, ce n'est donc <b>pas</b> « aucun résultat ». "
+                "Tu peux créer l'alerte quand même, ou chercher directement sur Vinted :"
+                + v.known_price_text(await self.hunter.known_price(spec.query, rs)),
+                reply_markup=v.Kb([[v.Btn("🔔 Créer l'alerte", callback_data="sv")],
+                                   [v.Btn("🛒 Ouvrir sur Vinted", url=v.vinted_url(spec))]]))
             return
         except Exception as exc:                       # never leave the user staring at a frozen screen
             log.exception("hunt failed")
@@ -365,6 +389,9 @@ class HunterBot:
             return
         finally:
             progress.stop()
+        if is_precise(spec):
+            await self._precise_results(chat_id, spec, deals, status, progress, context)
+            return
         personal = spec.goal == "personal"
         min_profit = spec.min_profit or 0
         pepites = [d for d in deals if d.pepite]
@@ -405,16 +432,32 @@ class HunterBot:
                 [v.Btn("👁 M'alerter sur cette recherche", callback_data="sv")],
                 [v.Btn("🏆 Radar", callback_data="m:top"), v.Btn("🔎 Nouvelle chasse", callback_data="m:hunt")]]))
 
+    async def _precise_results(self, chat_id: int, spec: SearchSpec, deals: list[Deal], status, progress: Progress,
+                               context: ContextTypes.DEFAULT_TYPE) -> None:
+        text = f"✅ <b>{v.e(spec.describe())}</b>\n"
+        text += (f"{len(deals)} annonce(s) correspondent, de la moins chère à la plus chère 👇" if deals else
+                 "Rien en vente ne correspond à tous tes critères en ce moment. Crée l'alerte : tu seras prévenu à la "
+                 "première annonce qui colle.")
+        if self.hunter.ai_notice:
+            text += f"\n<i>ℹ️ {v.e(self.hunter.ai_notice)}</i>"
+        await status.edit_text(text + f"\n<i>⏱ {time.monotonic() - progress.started:.0f} s</i>")
+        await self._send_results(chat_id, deals, context, True)
+        await self.app.bot.send_message(chat_id, "Être prévenu des prochaines ?", reply_markup=v.Kb([
+            [v.Btn("🔔 Créer l'alerte", callback_data="sv"), v.Btn("🛒 Voir sur Vinted", url=v.vinted_url(spec))]]))
+
     async def add_watch(self, chat_id: int, spec: SearchSpec) -> None:
         niche = self.sv.niches.get(spec.niche_id)
-        name = spec.query or (niche.name if niche else "Recherche")
-        await self.db.add_watch(chat_id, "custom", name[:40], spec)
-        await self.app.bot.send_message(
-            chat_id, f"👁 Alerte créée : <b>{v.e(spec.describe())}</b>\nJe te préviens dès qu'une affaire passe la cascade.")
+        name = (spec.query or (niche.name if niche else "Recherche"))[:40]
+        if any(w["spec"] == spec for w in await self.db.watches(chat_id)):
+            await self.app.bot.send_message(chat_id, "🔔 Tu as déjà exactement cette alerte. Voir /watches")
+            return
+        wid = await self.db.add_watch(chat_id, "custom", name, spec)
+        await self.app.bot.send_message(chat_id, "🔔 <b>Alerte créée</b>\n\n" + v.criteria_text(spec)
+                                        + v.health_line(self.sv.vinted), reply_markup=v.watch_keyboard(wid, True))
 
     async def on_watch_last(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         spec = context.chat_data.get("last_spec")
-        await self._answer(update)
+        await self._answer(update, None if spec else "Recherche expirée, réécris ta phrase")
         await self._lock(update, "✅ Alerte activée" if spec else None)
         if spec:
             await self.add_watch(update.effective_chat.id, spec)
@@ -445,7 +488,12 @@ class HunterBot:
 
     async def wiz_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         draft: SearchSpec = context.user_data["draft"]
-        draft.query = update.message.text.strip()[:80]
+        text = update.message.text.strip()
+        if VINTED_URL.search(text) or parse_request(text)["price_max"]:
+            context.user_data.pop("draft", None)       # a link, or a sentence that already gives the budget
+            await self.on_text(update, context)
+            return ConversationHandler.END
+        draft.query = text[:80]
         await update.message.reply_text("💶 Budget maximum ? (ou écris un montant)", reply_markup=v.wizard_budget())
         return Q_BUDGET
 
@@ -472,16 +520,32 @@ class HunterBot:
             context.application.create_task(self.run_hunt(update.effective_chat.id, draft, context))
         return ConversationHandler.END
 
+    async def wiz_leave(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        """Any other command or button leaves the wizard and does its own job."""
+        context.user_data.pop("draft", None)
+        context.application.create_task(context.application.process_update(update))
+        return ConversationHandler.END
+
     async def wiz_cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         context.user_data.pop("draft", None)
         await update.message.reply_text("Annulé.", reply_markup=v.main_menu())
         return ConversationHandler.END
 
     # ================================================================ free text
+    @staticmethod
+    def _spec_from(text: str) -> SearchSpec:
+        parsed = parse_request(text)
+        spec = apply_to_spec(SearchSpec(), parsed)
+        spec.query = parsed["query"][:80]
+        return spec
+
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text = update.message.text.strip()
         chat_id = update.effective_chat.id
         awaiting = context.user_data.pop("awaiting", None)
+        if context.user_data.get("editing"):
+            await self._confirm(update.effective_chat, context, self._spec_from(text))
+            return
 
         if url := VINTED_URL.search(text):
             await self.analyze(chat_id, url.group(0))
@@ -509,17 +573,20 @@ class HunterBot:
                          base: SearchSpec | None = None) -> None:
         """Free text -> search. At most 2 product-specific questions (version, storage, size...), then go."""
         chat = update.effective_chat
-        thinking = await chat.send_message("🧭 Je comprends ta demande…")
         rs = await self._rs(chat.id)
+        parsed = parse_request(text)              # hard filters, works even when the AI is unreachable
+        spec = apply_to_spec(base.model_copy(deep=True) if base else SearchSpec(), parsed)
+        spec.query = parsed["query"][:80]
+        if is_precise(spec) or parsed["watch"]:
+            await self._confirm(chat, context, spec, create=parsed["watch"])
+            return
+        thinking = await chat.send_message("🧭 Je comprends ta demande…")
         data: dict = {}
         if self.hunter.ai.enabled:
             try:
-                data = await self.hunter.ai.parse_intent(text, list(self.sv.niches), rs)
-            except (BudgetExceeded, RuntimeError) as exc:
+                data = await asyncio.wait_for(self.hunter.ai.parse_intent(text, list(self.sv.niches), rs), 25)
+            except (BudgetExceeded, RuntimeError, TimeoutError) as exc:
                 log.warning("intent parsing failed: %s", exc)
-        spec = base or SearchSpec()
-        parsed = parse_request(text)              # hard filters, works even when the AI is unreachable
-        apply_to_spec(spec, parsed)
         spec.query = (data.get("query") or parsed["query"] or text)[:80]
         if self.sv.niches.get(data.get("niche_id")):
             spec.niche_id = data["niche_id"]
@@ -545,6 +612,29 @@ class HunterBot:
         except TelegramError:
             pass
         await self._next_question(chat, context)
+
+    async def _confirm(self, chat, context: ContextTypes.DEFAULT_TYPE, spec: SearchSpec, *, create: bool = False) -> None:
+        """Show what was understood before doing anything: a wrong filter is visible at once."""
+        context.chat_data["last_spec"] = spec
+        editing = context.user_data.pop("editing", None)
+        if editing:
+            await self.db.update_watch(editing, spec.query[:40], spec)
+            await chat.send_message("✏️ <b>Alerte modifiée</b>\n\n" + v.criteria_text(spec),
+                                    reply_markup=v.watch_keyboard(editing, True))
+        elif create:
+            await self.add_watch(chat.id, spec)
+        else:
+            await chat.send_message("🧭 <b>J'ai compris :</b>\n\n" + v.criteria_text(spec)
+                                    + "\n\n<i>Pas ça ? Réécris ta phrase autrement.</i>",
+                                    reply_markup=v.Kb([[v.Btn("🔔 Créer l'alerte", callback_data="sv"),
+                                                        v.Btn("🔎 Chercher maintenant", callback_data="go")]]))
+
+    async def on_go(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        spec = context.chat_data.get("last_spec")
+        await self._answer(update, None if spec else "Recherche expirée, réécris ta phrase")
+        await self._lock(update, "🔎 Recherche lancée" if spec else None)
+        if spec:
+            context.application.create_task(self.run_hunt(update.effective_chat.id, spec, context))
 
     async def _next_question(self, chat, context: ContextTypes.DEFAULT_TYPE) -> None:
         pending = context.user_data.get("pending")
@@ -612,7 +702,8 @@ class HunterBot:
         try:
             report = await self.hunter.price_check(query)
         except VintedUnavailable as exc:
-            await status.edit_text(f"⏳ {v.e(exc)}")
+            known = v.known_price_text(await self.hunter.known_price(query, await self._rs(chat_id)))
+            await status.edit_text(f"🔴 {v.e(exc)}." + (known or "\n\nJe n'ai pas encore de prix pour ce produit."))
             return
         await status.edit_text(v.price_report(report), link_preview_options=LinkPreviewOptions(is_disabled=True))
 
@@ -632,7 +723,7 @@ class HunterBot:
 
     # ================================================================ menus & screens
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-        await self._reply(update, v.WELCOME, reply_markup=v.main_menu())
+        await self._reply(update, v.WELCOME + v.health_line(self.sv.vinted), reply_markup=v.main_menu())
         return ConversationHandler.END
 
     async def on_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -678,7 +769,7 @@ class HunterBot:
             pass
 
     async def show_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        text, kb = v.watches_view([w for w in await self.db.watches(update.effective_chat.id)])
+        text, kb = v.watches_view(await self.db.watches(update.effective_chat.id), self.sv.vinted)
         await self._reply(update, text, reply_markup=kb)
 
     async def on_watch(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -693,13 +784,24 @@ class HunterBot:
             await self.db.set_watch_active(w["id"], not w["active"])
         elif action == "d":
             await self.db.delete_watch(w["id"])
-        await self._answer(update, "OK")
-        text, kb = v.watches_view(await self.db.watches(update.effective_chat.id))
+        elif action == "v":
+            await self._answer(update)
+            await q.message.reply_text(f"🔔 <b>{v.e(w['name'])}</b> · {w['hits']} trouvée(s)\n\n" + v.criteria_text(w["spec"])
+                                       + v.health_line(self.sv.vinted), reply_markup=v.watch_keyboard(w["id"], w["active"]))
+            return
+        elif action == "e":
+            await self._answer(update)
+            context.user_data["editing"] = w["id"]
+            await q.message.reply_text("✏️ Réécris l'alerte en une phrase, elle remplacera l'ancienne.\n"
+                                       "<i>ex : « pull lacoste bleu taille M très bon état moins de 25 € »</i>")
+            return
+        await self._answer(update, "Supprimée" if action == "d" else "OK")
+        text, kb = v.watches_view(await self.db.watches(update.effective_chat.id), self.sv.vinted)
         await q.message.edit_text(text, reply_markup=kb)
 
     async def show_settings(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         rs = await self._rs(update.effective_chat.id)
-        text, kb = v.settings_view(rs, await self.db.ai_spend_today())
+        text, kb = v.settings_view(rs, await self.db.ai_spend_today(), await self.db.muted(update.effective_chat.id))
         await self._reply(update, text, reply_markup=kb)
 
     async def on_setting(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -708,7 +810,9 @@ class HunterBot:
         _, key, op = q.data.split(":")
         rs = await self._rs(chat_id)
         if op == "t":
-            if key == "quiet_hours":
+            if key == "muted":
+                await self.db.set_muted(chat_id, {})
+            elif key == "quiet_hours":
                 rs.quiet_hours = [] if rs.quiet_hours else QUIET_HOURS
             elif key == "alert_mode":
                 rs.alert_mode = "normal" if rs.alert_mode == "pepites" else "pepites"
@@ -720,7 +824,7 @@ class HunterBot:
             setattr(rs, key, type(getattr(rs, key))(value))
         await self.db.save_runtime_settings(chat_id, rs)
         await self._answer(update, "Enregistré")
-        text, kb = v.settings_view(rs, await self.db.ai_spend_today())
+        text, kb = v.settings_view(rs, await self.db.ai_spend_today(), await self.db.muted(update.effective_chat.id))
         try:
             await q.message.edit_text(text, reply_markup=kb)
         except BadRequest:
@@ -759,7 +863,7 @@ class HunterBot:
             f"🔔 Alertes 24 h : <b>{s['alerts_24h']}</b> · profit potentiel {s['potential_24h']:.0f} €",
             f"💸 Ventes réalisées : {s['sold']} · profit réel <b>{s['realized']:.0f} €</b>",
             f"🌐 Requêtes Vinted (session) : {self.sv.vinted.requests_made}"
-            + (f" · ⏳ pause {self.sv.vinted.cooldown_remaining}s" if self.sv.vinted.circuit_open else ""),
+            + v.health_line(self.sv.vinted),
             f"\n🧠 <b>IA aujourd'hui</b> : {await self.db.ai_spend_today():.4f}$ / {rs.ai_daily_budget_usd:g}$",
         ]
         for row in usage:
@@ -804,7 +908,7 @@ class HunterBot:
             lines = ["☀️ <b>Résumé du jour</b>\n",
                      f"🔎 {s['seen_24h']} annonces analysées · 🔥 {s['alerts_24h']} pépite(s) "
                      f"(potentiel {s['potential_24h']:.0f} €)",
-                     f"🧠 IA hier : {await self.db.ai_spend_today():.3f} $"]
+                     f"🧠 IA aujourd'hui : {await self.db.ai_spend_today():.3f} $" + v.health_line(self.sv.vinted)]
             for d in pepites:
                 lines.append(f"  • <a href=\"{v.e(d.listing.url)}\">{v.e(d.listing.title[:45])}</a> — "
                              f"{d.listing.price:.0f} € → {d.profit or 0:+.0f} €")
@@ -835,6 +939,7 @@ class HunterBot:
             await self._answer(update)
             deal = await self.db.get_deal(int(q.data.split(":")[1]))
             if deal:
+                await self.db.save_deal(deal, update.effective_chat.id)     # so "Acheté" / "Ignorer" have a row to update
                 await self.send_deal(update.effective_chat.id, deal)
             return
         if q.data.startswith("rr:"):
@@ -953,6 +1058,16 @@ class HunterBot:
                 await q.message.delete()
             except TelegramError:
                 pass
+            if deal.listing.model_name and not deal.alert_name:
+                await self.app.bot.send_message(
+                    chat_id, f"🙈 Ignoré : {v.e(deal.listing.title[:50])}", reply_markup=v.Kb(
+                        [[v.Btn(f"🔇 Plus jamais de {deal.listing.model_name[:34]}", callback_data=f"d:mute:{lid}")]]))
+        elif action == "mute":
+            muted = await self.db.muted(chat_id)
+            muted[deal.listing.model_key or ""] = deal.listing.model_name or ""
+            await self.db.set_muted(chat_id, muted)
+            await self._answer(update, "Modèle masqué")
+            await self._lock(update, "🔇 Modèle masqué. Pour le remettre : /settings")
 
 
 def run(settings: Settings) -> None:
@@ -965,7 +1080,7 @@ def run(settings: Settings) -> None:
         bot = HunterBot(settings)
         try:
             # bootstrap_retries=-1: keep retrying the initial connection instead of aborting
-            bot.build().run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True,
+            bot.build().run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=False,   # answer what came in while off
                                     bootstrap_retries=-1)
             return                                    # clean stop (Ctrl+C)
         except (NetworkError, TimedOut, RuntimeError) as exc:

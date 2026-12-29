@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from html import escape
+from html import escape, unescape
+from urllib.parse import urlencode
 
 from telegram import InlineKeyboardButton as Btn
 from telegram import InlineKeyboardMarkup as Kb
@@ -62,7 +63,9 @@ def main_menu() -> Kb:
 
 WELCOME = (
     "👋 <b>Vinted Hunter</b> — ton chasseur de bonnes affaires.\n\n"
-    "• Écris simplement ce que tu cherches : <i>« AirPods Pro 2 à moins de 90€ pour revendre »</i>\n"
+    "• <b>Alerte précise</b>, en une phrase : <i>« alerte pull lacoste bleu marine taille M très bon état moins de 25 € »</i>, "
+    "<i>« alerte livre dune tome 2 poche moins de 5 € »</i>\n"
+    "• Écris un produit pour chercher tout de suite : <i>« AirPods Pro 2 à moins de 90 € »</i>\n"
     "• Colle un lien Vinted pour une analyse complète (photos + cote + verdict)\n"
     "• Active des <b>niches</b> pour recevoir des alertes en continu\n\n"
     "Chaque annonce est lue en entier : pièces manquantes, défauts, fiabilité du vendeur, prix neuf, "
@@ -72,12 +75,13 @@ WELCOME = (
 HELP_PAGES = {
     "cote": (
         "📈 <b>Comment est calculée la cote</b>\n\n"
-        "La cote = le prix auquel l'article <b>se revend réellement</b> sur Vinted. Elle mélange jusqu'à 3 sources :\n\n"
-        "1️⃣ <b>Référence</b> : prix de revente typique du modèle (catalogue de ~150 modèles), poids 0,5.\n"
-        "2️⃣ <b>Marché</b> : les prix de toutes les annonces similaires vues par le bot (45 derniers jours). "
-        "Chaque prix est ramené à l'état « très bon », les extrêmes sont retirés, on prend la médiane puis on retire 10 % "
-        "(un prix demandé n'est pas un prix vendu). Poids 0,3 à 0,9 selon le nombre d'annonces.\n"
-        "3️⃣ <b>IA</b> : estimation du modèle complet (poids 0,35 au tri, 0,5 après photos, 0,8 en analyse experte).\n\n"
+        "C'est le prix auquel l'article <b>se vend réellement</b> sur Vinted, appris de la base du bot :\n\n"
+        "1️⃣ <b>Ventes réelles</b> : le bot revient voir les annonces ; vendues, leur dernier prix compte. C'est la source "
+        "principale : 30 ventes pèsent presque 4 fois plus que tous les prix affichés.\n"
+        "2️⃣ <b>Prix affichés</b> des 90 derniers jours, ramenés à 88 % (écart mesuré entre prix demandé et prix vendu).\n"
+        "3️⃣ <b>Prix de départ</b> du catalogue et <b>avis de l'IA</b> : seulement tant qu'il y a peu de ventes.\n\n"
+        "Vérifié sur 2 600 ventes : l'écart typique avec le prix de vente est de 22 %, et une vente sur quatre se fait "
+        "nettement moins cher que la cote.\n\n"
         "Puis :\n"
         "• <b>État</b> : neuf étiquette ×1,18 · neuf ×1,08 · très bon ×1 · bon ×0,86 · satisfaisant ×0,68\n"
         "• <b>Plafond prix neuf</b> (high-tech, maison…) : jamais plus de 90 % du prix neuf\n"
@@ -86,12 +90,11 @@ HELP_PAGES = {
         "Produit absent du catalogue ? Le bot compare avec les autres résultats de la même recherche."
     ),
     "confiance": (
-        "🎯 <b>La confiance de la cote</b> (0–97 %)\n\n"
-        "Elle dit à quel point la cote est fiable :\n"
-        "• <b>Quantité de preuves</b> : plus il y a de sources (référence + marché + IA) et d'annonces comparables, "
-        "plus elle monte.\n"
-        "• <b>Accord entre les sources</b> : si la référence dit 200 € et le marché 210 €, confiance haute. "
-        "Si l'une dit 100 € et l'autre 300 €, elle chute.\n\n"
+        "🎯 <b>La confiance de la cote</b> (0–95 %)\n\n"
+        "Elle monte avec le nombre de ventes et d'annonces, et baisse quand les prix sont dispersés (de 60 à 250 €, ce "
+        "n'est pas un seul produit).\n\nMesuré : au-dessus de 80 %, l'erreur typique est de 18 % ; vers 40 %, de 48 %.\n\n"
+        "🎲 <b>Rentable dans X % des cas</b> : la part des ventes passées de ce modèle qui t'auraient remboursé, frais compris. "
+        "Quand le bot annonce 90 %, c'est vrai 9 fois sur 10.\n\n"
         "≥ 70 % : solide · 40–70 % : correct · &lt; 40 % : à vérifier soi-même."
     ),
     "profit": (
@@ -106,7 +109,7 @@ HELP_PAGES = {
         "Somme de points :\n"
         "• Profit : jusqu'à 38 (≈24 au profit minimum visé)\n"
         "• Marge : jusqu'à 22 (100 % de marge = 22)\n"
-        "• Confiance de la cote : jusqu'à 15\n"
+        "• Confiance de la cote : jusqu'à 8 · chance de revente : de −7 à +7\n"
         "• Fiabilité vendeur : jusqu'à 10\n"
         "• Fraîcheur : jusqu'à 8 (annonce de moins d'1 h = moins de concurrence)\n"
         "• Demande (favoris/vues) : jusqu'à 7\n\n"
@@ -135,10 +138,12 @@ HELP_PAGES = {
         "• description lue en entier, pièces manquantes et défauts déduits\n"
         "• prix ≥ 35 % sous la cote, mais pas &lt; 30 % de la cote (= autre produit ou arnaque)\n"
         "• profit ≥ 30 € (ou le min de la niche) et marge ≥ 40 %\n"
-        "• confiance de la cote ≥ 60 %, score ≥ 55\n"
+        "• confiance de la cote ≥ 60 %, score ≥ 55, rentable dans ≥ 80 % des cas\n"
+        "• <b>prix rare</b> : au plus 10 % des annonces du modèle à ce prix ou moins. Beaucoup de « neufs » au même prix cassé, "
+        "ce sont des contrefaçons, pas des affaires\n"
         "• vendeur pas 🔴, aucun signal d'arnaque\n"
         "• <b>vérification du marché en direct</b> : le bot recherche le modèle exact sur Vinted à l'instant, "
-        "compare avec au moins 5 annonces identiques (même état) : au plus 1 moins chère, et ≥ 25 % sous la médiane\n"
+        "compare avec au moins 3 annonces identiques en ligne (même état) : au plus 1 moins chère, et ≥ 25 % sous la médiane\n"
         "• niches à contrefaçons : vérification photo IA obligatoire (luxe, montres, Apple) ou vendeur 🟢 "
         "+ prix plausible (sneakers, streetwear…)\n"
         "• <b>💎 mode qualité</b> (activé par défaut) : article <b>neuf</b> (avec ou sans étiquette), modèle de "
@@ -149,7 +154,7 @@ HELP_PAGES = {
     "base": (
         "🗄 <b>La base de ventes</b>\n\n"
         "Vinted n'affiche pas les ventes. Le bot suit donc chaque annonce de modèle identifié et revient la "
-        "vérifier (6 annonces toutes les 10 min) : vendue, réservée, supprimée, ou baisse de prix.\n\n"
+        "vérifier (12 annonces toutes les 10 min) : vendue, réservée, supprimée, ou baisse de prix.\n\n"
         "Ça donne, par modèle :\n"
         "• les <b>vrais prix de vente</b> (source la plus fiable de la cote, poids jusqu'à 1,2)\n"
         "• le <b>délai de vente</b> médian (⚡ sur les cartes) → bonus « liquidité » au score (+6 si &lt; 3 j, −4 si > 30 j)\n"
@@ -161,9 +166,9 @@ HELP_PAGES = {
         "🧠 <b>La cascade IA (pour ne pas payer cher)</b>\n\n"
         "0. Filtres gratuits (budget, état, taille, accessoires seuls, répliques, pièces détachées)\n"
         "1. Cote + lecture de la description, gratuites\n"
-        "2. Tri texte par Haiku, ~20 annonces par appel (~0,00003 $/annonce)\n"
-        "3. Vérification photos par Haiku (~0,001 $/annonce), seulement les meilleures\n"
-        "4. Verdict expert Sonnet (~0,04 $) : seulement les vraies pépites, ou sur demande\n"
+        "2. Tri texte par un modèle gratuit : est-ce le bon produit, que manque-t-il\n"
+        "3. Vérification photos par un modèle gratuit, seulement les meilleures\n"
+        "4. Verdict détaillé, modèle gratuit : seulement les vraies pépites, ou sur demande\n"
         "5. Avis Opus : seulement si tu appuies sur le bouton\n\n"
         "Un budget quotidien (⚙️ Réglages) coupe d'abord les étapes chères."
     ),
@@ -190,6 +195,10 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     title = vr.model_name if vr and vr.model_name else (l.model_name or shown_title)
     insp = d.inspection
     lines = ["🔥🔥 <b>PÉPITE VÉRIFIÉE</b> 🔥🔥"] if d.pepite else []
+    if d.alert_name:
+        lines = [f"🔔 Alerte : {e(d.alert_name)}"]
+        if d.unknowns:
+            lines.append(f"⚠️ Non précisé, à vérifier : <b>{e(', '.join(d.unknowns))}</b>")
     if insp and insp.scams:
         lines.insert(0, f"🚨 <b>ARNAQUE PROBABLE</b> : {e(insp.scams[0])}")
     lines.append(f"{head} <b>{e(title)}</b>")
@@ -202,9 +211,10 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     if v.new_price:
         lines.append(f"🏷 Prix neuf ≈ {v.new_price:.0f} €  (−{max(0, 1 - l.price / v.new_price) * 100:.0f}%)")
     if v.fair_value:
-        lines.append(f"📈 Cote ≈ <b>{v.fair_value:.0f} €</b> ({v.low:.0f}–{v.high:.0f})  ·  confiance {v.confidence * 100:.0f}%")
+        lines.append(f"📈 Se vend <b>{v.fair_value:.0f} €</b> ({v.low or v.fair_value:.0f}–{v.high or v.fair_value:.0f})  ·  confiance {v.confidence * 100:.0f}%")
     else:
-        lines.append("📈 Cote inconnue (pas assez d'annonces comparables)")
+        if not d.alert_name:
+            lines.append("📈 Cote inconnue (pas assez d'annonces comparables)")
     missing = [f"{f.label} (−{f.impact * 100:.0f}%)" for f in (insp.missing if insp else [])]
     if vr and vr.missing_parts and not missing:
         missing = [m for m in vr.missing_parts if not _META_MISSING.search(m.lower())]
@@ -227,16 +237,21 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     if d.profit is not None:
         label = "Économie vs cote" if personal else "Profit net"
         lines.append(f"💰 {label} <b>{d.profit:+.0f} €</b> ({d.margin_pct:+.0f}%)")
+    if v.resale_chance is not None and not d.alert_name:
+        basis = f"{v.dist_n} ventes réelles" if v.dist_n >= 12 else "ventes et prix affichés"
+        lines.append(f"🎲 Rentable dans <b>{v.resale_chance * 100:.0f} %</b> des cas ({basis})")
     if d.market_check:
         lines.append(market_line(d))
     if v.trend_pct is not None and abs(v.trend_pct) >= 5:
         lines.append(f"{'📈' if v.trend_pct > 0 else '📉'} Tendance 7 j : {v.trend_pct:+.0f} % vs le mois")
     if v.sold_count >= 3 and v.days_to_sell is not None:
         lines.append(f"⚡ Ce modèle se vend en ~{v.days_to_sell:.0f} j ({v.sold_count} ventes suivies)")
-    lines.append(f"⭐ Score <b>{d.score}</b>/100")
-    if not d.pepite and d.gate_fails:
+    if not d.alert_name:
+        lines.append(f"⭐ Score <b>{d.score}</b>/100")
+    if not d.pepite and d.gate_fails and not d.alert_name:
         lines.append(f"🚫 Pas une pépite : {e(d.gate_fails[0])}")
-    meta = " · ".join(filter(None, [l.condition.label, l.size and f"T. {l.size}", l.brand]))
+    meta = " · ".join(filter(None, [l.condition.label, l.size and f"T. {l.size}", l.brand, l.color,
+                                    *(l.attrs.get(k) for k in ("Titre", "Auteur"))]))
     lines.append(f"📦 {e(meta)}")
     sc = d.seller_check
     seller = f"👤 {e(l.seller.login or 'vendeur')}"
@@ -269,11 +284,74 @@ def deal_caption(d: Deal, *, personal: bool = False, compact: bool = True) -> st
     if desc:
         excerpt = desc[:160].replace("\n", " ")
         lines.append(f"📝 <i>{e(excerpt)}{'…' if len(desc) > 160 else ''}</i>")
-    text = "\n".join(lines)
-    if compact and len(text) > 1024:
-        # Telegram captions are capped at 1024 chars: drop the description excerpt first, then truncate.
-        text = "\n".join(x for x in lines if not x.startswith("📝"))[:1020]
-    return text
+    return fit(lines, 1024) if compact else "\n".join(lines)
+
+
+# Lines dropped first when a card is too long for a Telegram caption (never cut inside a line: broken HTML is refused).
+_DROP_ORDER = ("📝", "⏱", "📈 Tendance", "📉 Tendance", "✅", "📦", "🛡", "🕵️", "🔬", "⚡", "🔧", "🏷", "🔎", "🧠")
+
+
+def fit(lines: list[str], limit: int) -> str:
+    size = lambda ls: len(unescape(re.sub(r"<[^>]+>", "", "\n".join(ls))))  # noqa: E731 - Telegram counts parsed text
+    lines = list(lines)
+    for prefix in _DROP_ORDER:
+        if size(lines) <= limit:
+            break
+        lines = [x for i, x in enumerate(lines) if i < 3 or not x.lstrip().startswith(prefix)]
+    while size(lines) > limit and len(lines) > 3:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def vinted_url(spec) -> str:
+    params = [("search_text", spec.query), ("order", "newest_first")]
+    params += [("price_to", f"{spec.price_max:g}"), ("currency", "EUR")] if spec.price_max else []
+    params += [("status_ids[]", int(c)) for c in spec.conditions]
+    return "https://www.vinted.fr/catalog?" + urlencode(params)
+
+
+def criteria_text(spec) -> str:
+    """Every filter on its own line, exactly as it will be applied."""
+    from ..criteria import color_label
+    rows = [("📚 Livre" if spec.kind == "book" else "🔎 Recherche", spec.query)]
+    if spec.prefer:
+        rows.append(("➕ Si possible", ", ".join(spec.prefer)))
+    if spec.gender:
+        rows.append(("👤 Rayon", spec.gender))
+    if spec.price_min or spec.price_max:
+        rows.append(("💶 Prix", " ".join(filter(None, [spec.price_min and f"dès {spec.price_min:g} €",
+                                                      spec.price_max and f"jusqu'à {spec.price_max:g} €"]))))
+    if spec.sizes:
+        rows.append(("📏 Taille", " ou ".join(spec.sizes)))
+    if spec.colors:
+        rows.append(("🎨 Couleur", color_label(spec.colors)))
+    if spec.conditions:
+        rows.append(("✨ État", ", ".join(c.label for c in spec.conditions)))
+    if spec.labels:
+        rows.append(("📌 Aussi", ", ".join(spec.labels)))
+    return "\n".join(f"{k} : <b>{e(val)}</b>" for k, val in rows)
+
+
+def known_price_text(k: dict | None) -> str:
+    if not k:
+        return ""
+    lines = [f"\n\n💡 <b>{e(k['name'])}</b>, d'après ma base ({k['sold']} ventes suivies, {k['seen']} annonces) :"]
+    for cond, r in k["rows"].items():
+        target = f", bonne affaire sous <b>{r['max']:.0f} €</b>" if r["max"] >= 5 else ""
+        lines.append(f"• {cond} : se vend ~{r['sells']:.0f} €{target}")
+    if k["days"]:
+        lines.append(f"• vendu en ~{k['days']:.0f} jours")
+    return "\n".join(lines)
+
+
+def health_line(vinted) -> str:
+    return f"\n\n🔴 <i>{e(vinted.status_text())}</i>" if vinted.circuit_open else ""
+
+
+def watch_keyboard(wid: int, active: bool) -> Kb:
+    return Kb([[Btn("✏️ Modifier", callback_data=f"wa:e:{wid}"),
+                Btn("⏸ Pause" if active else "▶️ Reprendre", callback_data=f"wa:p:{wid}"),
+                Btn("🗑 Supprimer", callback_data=f"wa:d:{wid}")]])
 
 
 def deal_keyboard(d: Deal) -> Kb:
@@ -523,16 +601,22 @@ def niches_view(niches: list[Niche], active: set[str]) -> tuple[str, Kb]:
     return "\n".join(lines), Kb(rows)
 
 
-def watches_view(watches: list[dict]) -> tuple[str, Kb]:
-    if not watches:
-        return "👁 Aucune alerte. Lance une chasse ou active une niche.", Kb([[Btn("🔎 Nouvelle chasse", callback_data="m:hunt")]])
-    lines, rows = ["👁 <b>Tes alertes</b>\n"], []
-    for w in watches:
+def watches_view(watches: list[dict], vinted=None) -> tuple[str, Kb]:
+    mine = [w for w in watches if w["kind"] != "niche"]
+    niches = [w for w in watches if w["kind"] == "niche"]
+    lines, rows = ["🔔 <b>Tes alertes précises</b>\n"], []
+    for w in mine:
         state = "▶️" if w["active"] else "⏸"
-        lines.append(f"{state} <b>{e(w['name'])}</b> — {e(w['spec'].describe())} · {w['hits']} alertes")
-        rows.append([Btn(f"{'⏸ Pause' if w['active'] else '▶️ Reprendre'} {w['name'][:18]}", callback_data=f"wa:p:{w['id']}"),
-                     Btn("🗑", callback_data=f"wa:d:{w['id']}")])
-    return "\n".join(lines), Kb(rows)
+        lines.append(f"{state} {e(w['spec'].describe())} · {w['hits']} trouvée(s)")
+        rows.append([Btn(f"{state} {w['name'][:28]}", callback_data=f"wa:v:{w['id']}")])
+    if not mine:
+        lines.append("Aucune. Écris-moi simplement ce que tu veux, par exemple :\n"
+                     "<i>« alerte pull lacoste bleu marine taille M très bon état moins de 25 € »</i>\n"
+                     "<i>« alerte livre dune tome 2 poche moins de 5 € »</i>")
+    on = sum(bool(w["active"]) for w in niches)
+    lines.append(f"\n🎯 <b>Niches de revente</b> : {on} actives sur {len(niches)}")
+    rows.append([Btn("🎯 Gérer les niches", callback_data="m:niches")])
+    return "\n".join(lines) + (health_line(vinted) if vinted else ""), Kb(rows)
 
 
 SETTINGS_FIELDS = {
@@ -545,7 +629,7 @@ SETTINGS_FIELDS = {
 }
 
 
-def settings_view(rs: RuntimeSettings, spend: float) -> tuple[str, Kb]:
+def settings_view(rs: RuntimeSettings, spend: float, muted: dict[str, str] | None = None) -> tuple[str, Kb]:
     pep = rs.alert_mode == "pepites"
     lines = ["⚙️ <b>Réglages</b>\n",
              f"Mode d'alerte : <b>{'🔥 pépites vérifiées seulement' if pep else 'normal'}</b>"]
@@ -563,6 +647,9 @@ def settings_view(rs: RuntimeSettings, spend: float) -> tuple[str, Kb]:
     lines.append(f"\n💸 Dépense IA aujourd'hui : <b>{spend:.3f}$</b> / {rs.ai_daily_budget_usd:g}$")
     rows.append([Btn(f"🎓 Auto-expert {'✅' if rs.auto_deep else '⬜'}", callback_data="s:auto_deep:t"),
                  Btn(f"🔕 Pause {'✅' if rs.alerts_paused else '⬜'}", callback_data="s:alerts_paused:t")])
+    if muted:
+        lines.append("• Modèles masqués : " + e(", ".join(muted.values())))
+        rows.append([Btn("🔊 Ne plus rien masquer", callback_data="s:muted:t")])
     rows.append([Btn(f"🌙 Heures calmes {'✅' if rs.quiet_hours else '⬜'}", callback_data="s:quiet_hours:t")])
     return "\n".join(lines), Kb(rows)
 

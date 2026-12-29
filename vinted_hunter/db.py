@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS deals (
     alerted_at TEXT, buy_price REAL, sell_price REAL, closed_at TEXT
 );
 
+-- What each watch has already decided on. Global "known" listings are not enough: the harvester or another
+-- niche may see a listing first, and the watch would never evaluate it.
+CREATE TABLE IF NOT EXISTS watch_seen (
+    watch_id INTEGER NOT NULL, listing_id INTEGER NOT NULL, price REAL, seen_at TEXT,
+    PRIMARY KEY (watch_id, listing_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT, niche_id TEXT, spec TEXT,
@@ -80,7 +87,7 @@ CREATE INDEX IF NOT EXISTS ix_radar_seen ON radar(seen_at);
 -- prices progressively, so valuations improve the longer the bot runs.
 CREATE TABLE IF NOT EXISTS model_stats (
     model_key TEXT PRIMARY KEY, n INTEGER, calibrated REAL, ask_median REAL, sold_median REAL,
-    median_7d REAL, median_30d REAL, trend_pct REAL, updated_at TEXT, upper_calibrated REAL
+    median_7d REAL, median_30d REAL, trend_pct REAL, updated_at TEXT
 );
 """
 
@@ -99,6 +106,8 @@ class Database:
         self._conn: aiosqlite.Connection | None = None
         self._stats_cache: dict[str, dict | None] = {}
 
+    ai_available = True        # False without an API key: pépites then can't wait for an AI confirmation
+
     async def connect(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
@@ -107,14 +116,15 @@ class Database:
         await self._conn.execute("PRAGMA synchronous=NORMAL")
         await self._conn.execute("PRAGMA busy_timeout=15000")   # bot + CLI can share the file safely
         await self._conn.executescript(SCHEMA)
-        cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(model_stats)")).fetchall()}
-        if "upper_calibrated" not in cols:
-            await self._conn.execute("ALTER TABLE model_stats ADD COLUMN upper_calibrated REAL")
         radar_cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(radar)")).fetchall()}
         for col, decl in (("expected", "REAL"), ("tier", "INTEGER DEFAULT 1"), ("scam", "INTEGER DEFAULT 0"),
                           ("verified", "INTEGER DEFAULT 0")):
             if col not in radar_cols:
                 await self._conn.execute(f"ALTER TABLE radar ADD COLUMN {col} {decl}")
+        deal_cols = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(deals)")).fetchall()}
+        if "sent_at" not in deal_cols:
+            await self._conn.execute("ALTER TABLE deals ADD COLUMN sent_at TEXT")
+            await self._conn.execute("UPDATE deals SET sent_at=alerted_at")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -162,7 +172,10 @@ class Database:
                    ON CONFLICT(id) DO UPDATE SET price=excluded.price, last_seen=excluded.last_seen,
                        model_key=COALESCE(excluded.model_key, listings.model_key),
                        niche_id=COALESCE(excluded.niche_id, listings.niche_id),
-                       data=COALESCE(excluded.data, listings.data)""",
+                       -- a bare search result must not erase the description, photos and seller read on the item page
+                       data=CASE WHEN excluded.data IS NULL OR (json_extract(excluded.data, '$.details_loaded')=0
+                                      AND json_extract(listings.data, '$.details_loaded')=1)
+                                 THEN listings.data ELSE excluded.data END""",
                 (l.id, l.niche_id, l.model_key, l.title, l.price, l.brand, int(l.condition), l.url,
                  l.photos[0] if l.photos else None, l.seller.id,
                  None if (l.model_key or "sig:").startswith("sig:") else l.model_dump_json(), now, now),
@@ -225,49 +238,40 @@ class Database:
         }
 
     async def calibrate(self, min_obs: int = 15) -> int:
-        """Learn each model's 'very good' resale price from its last 30 days of observations and sales.
+        """Learn each model's 'very good' resale price from its asking prices and sales (same rule as market.estimate),
+        and the 7-day vs 30-day trend. One price per listing; the window is long because the bot is not always on."""
+        from .market import ASK_SALES, ASK_TO_SALE, robust_center
 
-        Asking prices are condition-normalized, outliers trimmed, then discounted 10 % (asks are not sales);
-        confirmed sales, when there are enough, are trusted more. Also computes the 7-day vs 30-day trend.
-        """
-        from .market import ASK_TO_SALE, robust_center
-
-        since30 = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-        since7 = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-        keys = await self._all(
-            "SELECT model_key, COUNT(*) AS n FROM price_obs WHERE observed_at>=? AND model_key IS NOT NULL "
-            "AND model_key NOT LIKE 'sig:%' GROUP BY model_key HAVING n>=?", (since30, min_obs))
+        now = datetime.now(timezone.utc)
+        since, since30, since7 = ((now - timedelta(days=d)).isoformat() for d in (90, 30, 7))
+        rows = await self._all(
+            "SELECT model_key, price, condition, MAX(observed_at) AS t FROM price_obs WHERE observed_at>=? "
+            "AND model_key IS NOT NULL AND model_key NOT LIKE 'sig:%' AND price>0 GROUP BY listing_id", (since,))
+        by_model: dict[str, list[tuple[float, str]]] = {}
+        for r in rows:
+            by_model.setdefault(r["model_key"], []).append((r["price"] / Condition.parse(r["condition"]).value_factor, r["t"]))
         updated = 0
-        for row in keys:
-            key = row["model_key"]
-            obs = await self._all("SELECT price, condition, observed_at FROM price_obs WHERE model_key=? AND observed_at>=?",
-                                  (key, since30))
-            base = [(r["price"] / Condition.parse(r["condition"]).value_factor, r["observed_at"]) for r in obs if r["price"]]
+        for key, base in by_model.items():
             if len(base) < min_obs:
                 continue
-            ask, _, _ = robust_center([b for b, _ in base])
-            # Fake-prone categories: the cheap end is full of fakes and partial items -> also learn the upper market.
-            ordered = sorted(b for b, _ in base)
-            upper = robust_center(ordered[int(len(ordered) * 0.4):])[0] * ASK_TO_SALE
+            ask = robust_center([b for b, _ in base])[0]
+            month = [b for b, t in base if t >= since30]
             recent = [b for b, t in base if t >= since7]
+            med30 = robust_center(month)[0] if len(month) >= 10 else None
             med7 = robust_center(recent)[0] if len(recent) >= 5 else None
-            sales = await self.sales(key, days=60)
-            sold = [p / c.value_factor for p, c in sales["prices"]]
+            sold = [p / c.value_factor for p, c in (await self.sales(key))["prices"]]
             sold_med = robust_center(sold)[0] if len(sold) >= 3 else None
-            calibrated = ask * ASK_TO_SALE
-            if sold_med:
-                w = min(0.7, len(sold) / 20)
-                calibrated = calibrated * (1 - w) + sold_med * w
-            trend = round((med7 / ask - 1) * 100, 1) if med7 else None
+            n = min(len(sold), 60) if sold_med else 0
+            calibrated = ((sold_med or 0) * n + ask * ASK_TO_SALE * ASK_SALES) / (n + ASK_SALES)
             await self.conn.execute(
                 """INSERT INTO model_stats(model_key, n, calibrated, ask_median, sold_median, median_7d, median_30d,
-                                           trend_pct, updated_at, upper_calibrated) VALUES (?,?,?,?,?,?,?,?,?,?)
+                                           trend_pct, updated_at) VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(model_key) DO UPDATE SET n=excluded.n, calibrated=excluded.calibrated,
                        ask_median=excluded.ask_median, sold_median=excluded.sold_median, median_7d=excluded.median_7d,
-                       median_30d=excluded.median_30d, trend_pct=excluded.trend_pct, updated_at=excluded.updated_at,
-                       upper_calibrated=excluded.upper_calibrated""",
+                       median_30d=excluded.median_30d, trend_pct=excluded.trend_pct, updated_at=excluded.updated_at""",
                 (key, len(base), round(calibrated, 2), round(ask, 2), sold_med and round(sold_med, 2),
-                 med7 and round(med7, 2), round(ask, 2), trend, _now(), round(upper, 2)))
+                 med7 and round(med7, 2), med30 and round(med30, 2),
+                 round((med7 / med30 - 1) * 100, 1) if med7 and med30 else None, _now()))
             updated += 1
         await self.conn.commit()
         self._stats_cache.clear()
@@ -324,22 +328,18 @@ class Database:
         )
         return [(r["price"], Condition.parse(r["condition"])) for r in rows]
 
-    async def distinct_comparables(self, model_key: str, *, days: int = 14, exclude_ids: set[int] = frozenset(),
-                                   limit: int = 300) -> list[tuple[float, Condition]]:
-        """One price per listing (its latest), so a listing seen 10 times counts once."""
+    async def price_history(self, model_key: str, *, days: int = 90, limit: int = 300) -> list[tuple[int, float, Condition]]:
+        """(listing, latest price, condition), newest first: a listing seen 10 times counts once."""
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         rows = await self._all(
             # SQLite: bare columns next to MAX() come from the row holding the max -> each listing's latest price.
             "SELECT listing_id, price, condition, MAX(observed_at) AS t FROM price_obs WHERE model_key=? "
-            "AND observed_at>=? GROUP BY listing_id ORDER BY t DESC LIMIT ?",
-            (model_key, since, limit + len(exclude_ids)),
-        )
-        out, seen = [], set(exclude_ids)
-        for r in rows:
-            if r["listing_id"] not in seen:
-                seen.add(r["listing_id"])
-                out.append((r["price"], Condition.parse(r["condition"])))
-        return out[:limit]
+            "AND observed_at>=? GROUP BY listing_id ORDER BY t DESC LIMIT ?", (model_key, since, limit))
+        return [(r["listing_id"], r["price"], Condition.parse(r["condition"])) for r in rows]
+
+    async def distinct_comparables(self, model_key: str, *, days: int = 14,
+                                   exclude_ids: set[int] | None = None) -> list[tuple[float, Condition]]:
+        return [(p, c) for i, p, c in await self.price_history(model_key, days=days) if i not in (exclude_ids or ())]
 
     async def market_snapshot(self, model_key: str, days: int = 45) -> dict[str, Any]:
         prices = sorted(p for p, _ in await self.comparables(model_key, days=days))
@@ -381,6 +381,31 @@ class Database:
         row = await self._one("SELECT data FROM deals WHERE listing_id=?", (listing_id,)) \
             or await self._one("SELECT data FROM radar WHERE listing_id=?", (listing_id,))
         return Deal.model_validate_json(row["data"]) if row else None
+
+    async def mark_sent(self, listing_id: int, chat_id: int) -> None:
+        await self.conn.execute("UPDATE deals SET sent_at=? WHERE listing_id=? AND chat_id=?", (_now(), listing_id, chat_id))
+        await self.conn.commit()
+
+    async def unsent(self, hours: int = 24, limit: int = 10) -> list[tuple[int, Deal]]:
+        """Alerts not delivered yet (quiet hours, pause, Telegram down). Older ones are surely sold."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        rows = await self._all("SELECT chat_id, data FROM deals WHERE sent_at IS NULL AND watch_id IS NOT NULL "
+                               "AND status='alerted' AND alerted_at>=? ORDER BY alerted_at LIMIT ?", (since, limit))
+        return [(r["chat_id"], Deal.model_validate_json(r["data"])) for r in rows]
+
+    # ------------------------------------------------------------ watch memory
+    async def watch_seen(self, watch_id: int, ids: list[int]) -> dict[int, float]:
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = await self._all(f"SELECT listing_id, price FROM watch_seen WHERE watch_id=? AND listing_id IN ({marks})",
+                               (watch_id, *ids))
+        return {r["listing_id"]: r["price"] for r in rows}
+
+    async def mark_watch_seen(self, watch_id: int, items: list[tuple[int, float]]) -> None:
+        await self.conn.executemany("INSERT OR REPLACE INTO watch_seen VALUES (?,?,?,?)",
+                                    [(watch_id, i, p, _now()) for i, p in items])
+        await self.conn.commit()
 
     # ---------------------------------------------------------------- radar
     async def save_radar(self, deals: list[Deal]) -> None:
@@ -460,7 +485,7 @@ class Database:
         """Retention: keep the database fast. Sales history (tracking) is kept; raw noise is not."""
         cut = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()  # noqa: E731
         out = {}
-        for table, col, days in (("price_obs", "observed_at", 120), ("radar", "seen_at", 14),
+        for table, col, days in (("price_obs", "observed_at", 120), ("radar", "seen_at", 14), ("watch_seen", "seen_at", 45),
                                  ("verdicts", "updated_at", 30)):
             cur = await self.conn.execute(f"DELETE FROM {table} WHERE {col} < ?", (cut(days),))
             out[table] = cur.rowcount
@@ -468,7 +493,18 @@ class Database:
             "DELETE FROM listings WHERE last_seen < ? AND id NOT IN (SELECT listing_id FROM tracking) "
             "AND id NOT IN (SELECT listing_id FROM deals)", (cut(30),))
         out["listings"] = cur.rowcount
+        # Listings nobody could re-check in 60 days teach nothing about sales any more.
+        cur = await self.conn.execute("DELETE FROM tracking WHERE status='active' AND last_checked < ? AND priority=0",
+                                      (cut(60),))
+        out["tracking"] = cur.rowcount
+        # Prices of products we could not identify are only compared with this month's searches.
+        cur = await self.conn.execute("DELETE FROM price_obs WHERE model_key LIKE 'sig:%' AND observed_at < ?", (cut(30),))
+        out["price_obs"] += cur.rowcount
         await self.conn.commit()
+        pages, free = [(await self._one(f"PRAGMA {p}"))[0] for p in ("page_count", "freelist_count")]
+        if free > 5000 and free > pages * 0.3:            # mostly holes after a big purge: give the disk back
+            await self.conn.execute("VACUUM")
+        await (await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")).fetchall()
         return out
 
     async def set_deal_status(self, listing_id: int, status: str, *, buy_price: float | None = None,
@@ -514,6 +550,13 @@ class Database:
         rows = await self._all(sql + " ORDER BY id", tuple(args))
         return [{**dict(r), "spec": SearchSpec.model_validate_json(r["spec"])} for r in rows]
 
+    async def update_watch(self, watch_id: int, name: str, spec: SearchSpec) -> None:
+        """New criteria: forget what the old ones rejected."""
+        await self.conn.execute("UPDATE watches SET name=?, niche_id=?, spec=? WHERE id=?",
+                                (name, spec.niche_id, spec.model_dump_json(), watch_id))
+        await self.conn.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
+        await self.conn.commit()
+
     async def niche_watch(self, chat_id: int, niche_id: str) -> dict | None:
         rows = [w for w in await self.watches(chat_id) if w["kind"] == "niche" and w["niche_id"] == niche_id]
         return rows[0] if rows else None
@@ -524,6 +567,7 @@ class Database:
 
     async def delete_watch(self, watch_id: int) -> None:
         await self.conn.execute("DELETE FROM watches WHERE id=?", (watch_id,))
+        await self.conn.execute("DELETE FROM watch_seen WHERE watch_id=?", (watch_id,))
         await self.conn.commit()
 
     async def touch_watch(self, watch_id: int, hits: int) -> None:
@@ -571,10 +615,19 @@ class Database:
 
     async def runtime_settings(self, chat_id: int) -> RuntimeSettings:
         raw = await self.kv_get(f"settings:{chat_id}")
-        return RuntimeSettings.model_validate_json(raw) if raw else RuntimeSettings()
+        rs = RuntimeSettings.model_validate_json(raw) if raw else RuntimeSettings()
+        rs.require_ai = rs.require_ai and self.ai_available
+        return rs
 
     async def save_runtime_settings(self, chat_id: int, rs: RuntimeSettings) -> None:
         await self.kv_set(f"settings:{chat_id}", rs.model_dump_json())
+
+    async def muted(self, chat_id: int) -> dict[str, str]:
+        """Catalogue models this chat never wants to hear about again: key -> name."""
+        return json.loads(await self.kv_get(f"muted:{chat_id}") or "{}")
+
+    async def set_muted(self, chat_id: int, models: dict[str, str]) -> None:
+        await self.kv_set(f"muted:{chat_id}", json.dumps(models))
 
     async def owners(self) -> set[int]:
         raw = await self.kv_get("owners")

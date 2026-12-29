@@ -25,18 +25,23 @@ class Settings(BaseSettings):
 
     # --- AI (OpenRouter: one key, every model) -----------------------------
     openrouter_api_key: str = ""
-    model_triage: str = "anthropic/claude-haiku-5.5"   # batch text screening, ~$0.0005 / 20 items
-    model_vision: str = "anthropic/claude-haiku-5.5"   # photo check, ~$0.001 / item
-    model_deep: str = "anthropic/claude-sonnet-5.5"    # final verdict on top deals, ~$0.04 / item
-    model_expert: str = "anthropic/claude-opus-5.5"    # on-demand "expert" button only
-    model_fallbacks: str = "google/gemini-3.5-flash-lite,openai/gpt-5.4-mini"
+    # Free first: on 35 real alerts it rejected the 22 wrong ones (controllers, games, fridges...) like a paid model.
+    # Free limits: 20 requests/min, 50/day (1000/day once 10 $ of credits were ever bought).
+    model_triage: str = "nvidia/nemotron-3.5-super-vl:free"   # batch text screening
+    model_vision: str = "particle-ai/particle-1:free"         # photo check (the other one refuses image links)
+    model_deep: str = "particle-ai/particle-1:free"           # final verdict on top deals
+    model_expert: str = "anthropic/claude-opus-5.5"           # paid, on-demand "expert" button only
+    # Tried in order when a model fails. The paid ones only answer if the account has credits.
+    model_fallbacks: str = "particle-ai/particle-1:free,google/gemma-4-31b-it:free,anthropic/claude-haiku-5.5"
 
     # --- Vinted --------------------------------------------------------------
     vinted_domain: str = "www.vinted.fr"
-    vinted_min_request_interval: float = 3.0   # seconds between requests (politeness)
+    vinted_min_request_interval: float = 5.0   # seconds between requests (politeness)
     vinted_timeout: float = 30.0
-    vinted_max_requests_per_hour: int = 360    # hard cap: the bot runs on the home IP you also buy from
-    harvest_share: float = 0.5                 # the harvester only crawls below this share of the cap
+    # 360/h got blocked almost every day in November and led to the anti-bot challenge of 18 December.
+    vinted_max_requests_per_hour: int = 150    # hard cap: the bot runs on the home IP you also buy from
+    background_share: float = 0.8              # watches stop here: the rest is reserved for your own searches
+    harvest_share: float = 0.4                 # the harvester only crawls below this share of the cap
 
     # --- Storage -------------------------------------------------------------
     # Kept outside the project on purpose: a live SQLite file inside a synced
@@ -45,11 +50,11 @@ class Settings(BaseSettings):
     niches_file: Path = ROOT / "config" / "niches.yaml"
 
     # --- Engine --------------------------------------------------------------
-    watch_interval_s: int = 60          # how often each niche feed is re-polled (newest listings)
+    watch_interval_s: int = 300          # how often each niche feed is re-polled (newest listings)
     max_details_per_cycle: int = 4     # detail-page fetches per watch cycle: keep the budget for fresh listings
     harvest: bool = True               # spend idle request budget growing the market database
     max_triage_per_cycle: int = 40
-    max_vision_per_cycle: int = 6
+    max_vision_per_cycle: int = 3
 
     log_level: str = "INFO"
 
@@ -74,11 +79,14 @@ class RuntimeSettings(BaseModel):
     # Quality over quantity: alerts only for NEW items (with or without tags) of an identified brand model,
     # in low-fake-risk niches (or with Vinted's verification), from an established seller.
     quality_mode: bool = True
+    # A pépite must be confirmed by the AI (right product, not an accessory). Off when there is no API key.
+    require_ai: bool = True
     min_profit_eur: float = 30.0
     min_margin_pct: float = 40.0
     min_discount_pct: float = 35.0     # price at least 35 % under the estimated value
     min_confidence: float = 0.6
     min_score: int = 55
+    min_chance: float = 0.8            # share of past sales of the model that would have made this purchase profitable
     ai_daily_budget_usd: float = 1.5
     auto_deep: bool = True             # run the expensive tier automatically on exceptional deals
     deep_min_profit_eur: float = 40.0

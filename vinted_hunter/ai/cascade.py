@@ -19,7 +19,7 @@ from .llm import LLM, image_part
 
 log = logging.getLogger(__name__)
 
-TRIAGE_BATCH = 20
+TRIAGE_BATCH = 8        # free models are slow: small batches answer in time
 # Fraction of the daily budget each tier may consume before it stops (cheap tiers keep running longest).
 BUDGET_RESERVE = {2: 1.0, 3: 0.9, 4: 0.75, 5: 1.0}
 
@@ -71,10 +71,11 @@ class AICascade:
         out: dict[int, AIVerdict] = {}
         for i in range(0, len(listings), TRIAGE_BATCH):
             batch = listings[i:i + TRIAGE_BATCH]
+            ids = {l.id for l in batch}
             await self.llm.ensure_budget(rs.ai_daily_budget_usd, BUDGET_RESERVE[2])
             res = await self.llm.complete(self.s.model_triage, prompts.SYSTEM_EXPERT,
                                           prompts.triage(batch, niche, spec), tier=2,
-                                          max_tokens=400 * len(batch) + 300)
+                                          max_tokens=150 * len(batch) + 300)
             items = (res.data or {}).get("items", []) if isinstance(res.data, dict) else (res.data or [])
             share = res.cost / max(len(batch), 1)
             for row in items:
@@ -84,6 +85,8 @@ class AICascade:
                     lid = int(row.get("id"))
                 except (TypeError, ValueError, AttributeError):
                     continue
+                if lid not in ids:
+                    continue          # a listing's text must not be able to write the verdict of another one
                 out[lid] = AIVerdict(
                     tier=2,
                     relevant=bool(row.get("relevant", True)),
@@ -100,6 +103,17 @@ class AICascade:
                     specs_consistent=row.get("specs_consistent") if isinstance(row.get("specs_consistent"), bool) else None,
                     cost_usd=share,
                 )
+        return out
+
+    async def match(self, wish: str, listings: list[Listing], rs: RuntimeSettings) -> dict[int, tuple[bool, str]]:
+        """Personal alert: does each listing really correspond to what the user asked for? One batched call."""
+        await self.llm.ensure_budget(rs.ai_daily_budget_usd)
+        res = await self.llm.complete(self.s.model_triage, prompts.SYSTEM_EXPERT, prompts.match(wish, listings),
+                                      tier=2, max_tokens=80 * len(listings) + 200, temperature=0)
+        ids, out = {l.id for l in listings}, {}
+        for row in (res.data or {}).get("items", []) if isinstance(res.data, dict) else []:
+            if isinstance(row, dict) and row.get("id") in ids and isinstance(row.get("ok"), bool):
+                out[row["id"]] = (row["ok"], str(row.get("why") or "")[:120])
         return out
 
     # --------------------------------------------------------------- tier 3

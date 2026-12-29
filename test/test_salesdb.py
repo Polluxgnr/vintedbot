@@ -96,7 +96,7 @@ async def test_vinted_stops_on_first_429_and_caps_hourly():
 
     c = VintedClient("www.vinted.fr", min_interval=0, max_per_hour=5)
     c._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    with pytest.raises(VintedUnavailable, match="10 min"):
+    with pytest.raises(VintedUnavailable, match="trop de requêtes"):
         await c._get("/items/1", as_json=False)
     assert calls["n"] == 2 and c.circuit_open          # bootstrap + one 429, no retry
     with pytest.raises(VintedUnavailable):

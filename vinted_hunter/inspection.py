@@ -37,6 +37,9 @@ DEFECTS = [
     ("drift", r"\bdrift\w*", "drift manettes", 0.08),
     ("fungus", r"champignons?|moisissures?", "champignons (optique)", 0.3),
     ("oxid", r"oxyd\w*|rouille", "oxydation", 0.15),
+    ("broken2", r"(?:ecran|batterie|dalle|vitre|clavier|moteur|connecteur) (?:est )?a (?:remplacer|changer|reparer)|a reparer\b|"
+                r"da sostituire|zu reparieren|needs? (?:repair|new screen)|te repareren", "réparation à faire", 0.4),
+    ("locked", r"\bsim ?lock\w*|\block(?:ed)?$|\block(?:ed)?\b(?! screen)|operateur bloque|bloque operateur", "téléphone verrouillé", 0.5),
     ("untested", r"non teste\w*|pas teste\w*|pas pu (?:le |la )?tester|sans garantie de fonctionnement", "non testé", 0.15),
     ("scratch", r"(?:grosses?|nombreuses?|profondes?|beaucoup de) rayures?", "rayures marquées", 0.08),
     ("scratch", r"\brayures?\b|\braye(?:e|es|s)?\b", "rayures", 0.03),
@@ -207,7 +210,8 @@ def inspect_listing(listing: Listing, niche: Niche | None) -> Inspection:
             if m and not _negated(clause, m.start()):
                 seen_pos.add(label)
         for rx, label in _SCAMS:
-            if rx.search(clause):
+            m = rx.search(clause)
+            if m and not _negated(clause, m.start()):      # "pas de paypal" is an honest seller
                 scams.add(label)
     # "complet" claims contradict detected missing parts
     if findings:
@@ -224,6 +228,8 @@ def inspect_listing(listing: Listing, niche: Niche | None) -> Inspection:
                                           normalize(listing.title)) else []
         if re.search(r"iphone|galaxy|pixel", normalize(listing.title)):
             needed.append("battery")
+    if niche and (ref := niche.identify(listing.title, None, listing.price)) and ref.required_specs is not None:
+        needed = list(ref.required_specs)
     verification = None
     if niche and niche.vinted_verification and listing.price >= niche.verification_min_price:
         verification = niche.vinted_verification
